@@ -28,6 +28,8 @@ export interface SessionCookie {
   httpOnly: boolean;
   sameSite?: "lax" | "strict" | "none";
   expiresAtMs?: number;
+  /** The canonical host used to store this cookie. */
+  host?: string;
 }
 
 /**
@@ -39,8 +41,9 @@ export interface SessionCookieInit {
   name: string;
   value: string;
   /**
-   * Domain the cookie is scoped to, with or without a leading dot. When omitted the
-   * cookie is host-only and {@link Session.setCookies} needs a URL to scope it.
+   * Domain the cookie is scoped to, with or without a leading dot. When omitted the cookie is
+   * host-only and is scoped by its `url`, the URL passed to {@link Session.setCookies}, or its `host`,
+   * in that order.
    */
   domain?: string;
   /** @default "/" */
@@ -56,8 +59,12 @@ export interface SessionCookieInit {
    * Origin for this cookie alone, overriding the URL passed to {@link Session.setCookies}.
    * Only consulted for host-only cookies (those without a `domain`), and the way to restore a
    * jar holding host-only cookies from more than one host.
+   *
+   * @deprecated Use `host` instead. If both are set, `url` is used.
    */
   url?: string;
+  /** The canonical host used to store this cookie. */
+  host?: string;
 }
 
 /**

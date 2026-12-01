@@ -143,13 +143,13 @@ restored.setCookies(JSON.parse(saved), 'https://example.com');
 ```
 
 The `url` scopes cookies that have no `domain` of their own. Those are host-only cookies, and the
-jar keeps their host internally rather than returning it, so the export cannot carry it. If the jar
-holds host-only cookies from more than one host, give each cookie its own `url` instead:
+export carries their `host`, so `url` can be left out. To set host-only cookies for more than one
+host by hand, give each cookie its own `host`:
 
 ```typescript
 restored.setCookies([
-  { name: 'session_id', value: 'abc123', url: 'https://example.com' },
-  { name: 'consent', value: 'yes', url: 'https://cdn.other.test' },
+  { name: 'session_id', value: 'abc123', host: 'example.com' },
+  { name: 'consent', value: 'yes', host: 'cdn.other.test' },
 ]);
 ```
 
