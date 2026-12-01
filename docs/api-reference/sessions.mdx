@@ -127,7 +127,7 @@ const cookies = session.getAllCookies();
 // ]
 ```
 
-**Returns** `SessionCookie[]` — all cookies in the jar, with scope metadata such as `domain`, `path`, `sameSite`, and `expiresAtMs` when available.
+**Returns** `SessionCookie[]` — all cookies in the jar, with scope metadata such as `domain`, `path`, `sameSite`, `expiresAtMs`, and `host` when available.
 
 #### session.setCookie(name, value, url)
 
@@ -170,15 +170,13 @@ restored.setCookies(JSON.parse(fs.readFileSync('cookies.json', 'utf8')), 'https:
 
 <ParamField path="url" type="string | URL">
   Origin used to scope host-only cookies — those without a `domain`. Required whenever the batch
-  contains one, unless the cookie carries its own `url`.
+  contains one, unless the cookie carries its own `url` or `host`.
 </ParamField>
 
 <Note>
-  A cookie with a `domain` describes its own scope. A cookie without one is host-only, and the jar
-  keeps that host as an internal key it never returns, so it is missing from the export. `url`
-  supplies it — which means a jar holding host-only cookies from **several** hosts cannot be
-  restored from a single `url`: they would all land on that one host. Set `url` on the individual
-  cookie to place each one precisely.
+  A cookie with a `domain` describes its own scope. A cookie without one is host-only, and the
+  export carries its `host`, so a jar holding host-only cookies from **several** hosts can be
+  restored without `url`.
 </Note>
 
 The batch is validated before anything is stored, so a rejected cookie leaves the jar untouched

@@ -1682,6 +1682,11 @@ fn get_all_cookies(mut cx: FunctionContext) -> JsResult<JsArray> {
                     obj.set(&mut cx, "expiresAtMs", js_expires_at_ms)?;
                 }
 
+                if let Some(host) = cookie.host {
+                    let js_host = cx.string(host);
+                    obj.set(&mut cx, "host", js_host)?;
+                }
+
                 array.set(&mut cx, index as u32, obj)?;
             }
 
@@ -1752,6 +1757,10 @@ fn set_cookies(mut cx: FunctionContext) -> JsResult<JsUndefined> {
             .get_opt(&mut cx, "url")?
             .and_then(|v: Handle<JsValue>| v.downcast::<JsString, _>(&mut cx).ok())
             .map(|v| v.value(&mut cx));
+        let host = obj
+            .get_opt(&mut cx, "host")?
+            .and_then(|v: Handle<JsValue>| v.downcast::<JsString, _>(&mut cx).ok())
+            .map(|v| v.value(&mut cx));
 
         cookies.push(SessionCookieInput {
             name,
@@ -1763,6 +1772,7 @@ fn set_cookies(mut cx: FunctionContext) -> JsResult<JsUndefined> {
             same_site,
             expires_at_ms,
             url,
+            host,
         });
     }
 
