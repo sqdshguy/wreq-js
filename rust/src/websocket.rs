@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use dashmap::DashMap;
 use futures_util::{SinkExt, StreamExt};
 use neon::prelude::*;
@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 use wreq::cookie::{CookieStore, Cookies, Jar};
 use wreq::header::{HeaderMap, OrigHeaderMap, SET_COOKIE};
 use wreq::ws::message::{CloseCode, CloseFrame, Message};
@@ -44,6 +45,12 @@ pub struct WebSocketUpgradeMetadata {
 /// WebSocket connection wrapper
 pub struct WsConnection {
     sender: Arc<Mutex<futures_util::stream::SplitSink<WebSocket, Message>>>,
+    /// Cancelled by `close()`'s timer when the peer never answers the Close frame. It
+    /// stops the reader and any send still waiting on a peer that stopped reading, so
+    /// both halves of the socket are dropped and the connection is torn down.
+    shutdown: CancellationToken,
+    /// Cancelled by the reader when it ends, which lets that timer stop early.
+    reader_done: CancellationToken,
 }
 
 #[derive(Clone, Debug)]
@@ -56,33 +63,46 @@ impl WsConnection {
     pub fn new(sender: futures_util::stream::SplitSink<WebSocket, Message>) -> Self {
         Self {
             sender: Arc::new(Mutex::new(sender)),
+            shutdown: CancellationToken::new(),
+            reader_done: CancellationToken::new(),
+        }
+    }
+
+    pub fn shutdown_token(&self) -> CancellationToken {
+        self.shutdown.clone()
+    }
+
+    pub fn reader_done_token(&self) -> CancellationToken {
+        self.reader_done.clone()
+    }
+
+    /// Queue one message, giving up if the connection is shut down first.
+    async fn send(&self, message: Message, what: &'static str) -> Result<()> {
+        let deliver = async {
+            let mut sender = self.sender.lock().await;
+            sender.send(message).await
+        };
+        tokio::select! {
+            biased;
+            _ = self.shutdown.cancelled() => Err(anyhow!("WebSocket connection is closed")),
+            sent = deliver => sent.context(what),
         }
     }
 
     /// Send a text message
     pub async fn send_text(&self, text: String) -> Result<()> {
-        let mut sender = self.sender.lock().await;
-        sender
-            .send(Message::text(text))
+        self.send(Message::text(text), "Failed to send text message")
             .await
-            .context("Failed to send text message")?;
-        Ok(())
     }
 
     /// Send a binary message
     pub async fn send_binary(&self, data: Vec<u8>) -> Result<()> {
-        let mut sender = self.sender.lock().await;
-        sender
-            .send(Message::binary(data))
+        self.send(Message::binary(data), "Failed to send binary message")
             .await
-            .context("Failed to send binary message")?;
-        Ok(())
     }
 
-    /// Close the WebSocket connection
+    /// Send the Close frame. The peer's answer arrives through the reader.
     pub async fn close(&self, close_payload: Option<WsClosePayload>) -> Result<()> {
-        let mut sender = self.sender.lock().await;
-
         let close_message = match close_payload {
             Some(payload) => Message::close(Some(CloseFrame {
                 code: CloseCode::from(payload.code),
@@ -91,11 +111,7 @@ impl WsConnection {
             None => Message::close(None),
         };
 
-        sender
-            .send(close_message)
-            .await
-            .context("Failed to close WebSocket")?;
-        Ok(())
+        self.send(close_message, "Failed to close WebSocket").await
     }
 }
 
