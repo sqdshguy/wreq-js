@@ -368,6 +368,23 @@ describe("HTTP sessions", () => {
     }
   });
 
+  test("a body's implicit Content-Type does not stick to the session's default headers", async () => {
+    const session = await createSession({ browser: "chrome_142", defaultHeaders: { "X-Default": "1" } });
+
+    try {
+      const response = await session.fetch(httpUrl("/echo-body"), {
+        method: "POST",
+        body: new URLSearchParams({ a: "1" }),
+        timeout: 10_000,
+      });
+      await response.text();
+
+      assert.deepStrictEqual(session.getDefaults().defaultHeaders, [["X-Default", "1"]]);
+    } finally {
+      await session.close();
+    }
+  });
+
   test("createSession({ emulation }) works without browser/os and reuses standalone custom emulation", async () => {
     const session = await createSession({
       emulation: {
