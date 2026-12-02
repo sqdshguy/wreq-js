@@ -1,12 +1,11 @@
 name: 🧪 Test (PR)
 
-# No `paths-ignore` here on purpose. The jobs below are required status checks on master,
-# and a workflow that a path filter keeps from starting never reports them, so a docs-only
-# pull request could never merge. The workflow always starts; `changes` decides whether a
-# pull request touches anything worth building, and every step of the other jobs is
-# skipped when it does not. A job whose steps are all skipped still reports success under
-# its own name. A job-level `if` would not do: a skipped matrix job reports one check
-# under its unexpanded name, not one per matrix entry.
+# No `paths-ignore` here on purpose: a workflow that a path filter keeps from starting
+# reports no checks at all, so a required check would wait forever on a docs-only pull
+# request. The workflow always starts instead. `changes` decides whether the pull request
+# touches anything worth building, the build, test and lint jobs are skipped when it does
+# not, and `required` sums them up. Branch protection on master should require only
+# "All required checks passed", so matrix entries can change without touching it.
 on:
   pull_request:
 
@@ -47,15 +46,14 @@ jobs:
   build_types:
     name: "Build TypeScript bundle"
     needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
 
     steps:
       - name: Checkout code
-        if: needs.changes.outputs.code == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
-        if: needs.changes.outputs.code == 'true'
         uses: actions/setup-node@v7
         with:
           # tsdown requires ^22.18.0 || >=24.11.0, so the bundle is built once here
@@ -64,15 +62,12 @@ jobs:
           cache: npm
 
       - name: Install dependencies
-        if: needs.changes.outputs.code == 'true'
         run: npm ci --ignore-scripts
 
       - name: Build TypeScript bundle
-        if: needs.changes.outputs.code == 'true'
         run: npm run build:ts
 
       - name: Upload bundle artifact
-        if: needs.changes.outputs.code == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: dist-bundle
@@ -81,6 +76,7 @@ jobs:
 
   build_native:
     needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -97,11 +93,9 @@ jobs:
 
     steps:
       - name: Checkout code
-        if: needs.changes.outputs.code == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
-        if: needs.changes.outputs.code == 'true'
         uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -109,32 +103,26 @@ jobs:
           cache: npm
 
       - name: Install Rust
-        if: needs.changes.outputs.code == 'true'
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Rust builds
-        if: needs.changes.outputs.code == 'true'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust -> target
           shared-key: pr-native-${{ matrix.platform-arch }}
 
       - name: Install dependencies
-        if: needs.changes.outputs.code == 'true'
         run: npm ci
 
       - name: Build native module
-        if: needs.changes.outputs.code == 'true'
         run: npm run build:rust
 
       - name: Smoke test native addon
-        if: needs.changes.outputs.code == 'true'
         env:
           WREQ_PLATFORM_ARCH: ${{ matrix.platform-arch }}
         run: node scripts/smoke-native.cjs
 
       - name: Upload native addon artifact
-        if: needs.changes.outputs.code == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: bindings-${{ matrix.platform-arch }}
@@ -143,6 +131,8 @@ jobs:
 
   test_pr:
     needs: [changes, build_native, build_types]
+    # No status function here, so success() still applies: a failed build skips the tests.
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -169,11 +159,9 @@ jobs:
 
     steps:
       - name: Checkout code
-        if: needs.changes.outputs.code == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
-        if: needs.changes.outputs.code == 'true'
         uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
@@ -181,18 +169,15 @@ jobs:
           cache: npm
 
       - name: Install dependencies
-        if: needs.changes.outputs.code == 'true'
         run: npm ci --ignore-scripts
 
       - name: Download native addon artifact
-        if: needs.changes.outputs.code == 'true'
         uses: actions/download-artifact@v8
         with:
           name: bindings-${{ matrix.platform-arch }}
           path: artifacts
 
       - name: Place native addon into rust/
-        if: needs.changes.outputs.code == 'true'
         shell: bash
         run: |
           mkdir -p rust
@@ -201,7 +186,6 @@ jobs:
           ls -la rust/*.node
 
       - name: Download TypeScript bundle
-        if: needs.changes.outputs.code == 'true'
         # The type-conformance test compiles dist/wreq-js.d.ts, so the published
         # bundle has to be present before the suite runs.
         uses: actions/download-artifact@v8
@@ -210,34 +194,51 @@ jobs:
           path: dist
 
       - name: Run tests
-        if: needs.changes.outputs.code == 'true'
         run: npm exec -- tsx src/test/run-with-local-server.ts
 
   lint:
     name: Lint
     needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
 
     steps:
       - name: Checkout code
-        if: needs.changes.outputs.code == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
-        if: needs.changes.outputs.code == 'true'
         uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
 
       - name: Install dependencies
-        if: needs.changes.outputs.code == 'true'
         run: npm ci --ignore-scripts
 
       - name: Check TypeScript types
-        if: needs.changes.outputs.code == 'true'
         run: npm run typecheck
 
       - name: Check code formatting
-        if: needs.changes.outputs.code == 'true'
         run: npm run ci:biome
+
+  # The one check branch protection requires. It always runs and reads the others' results,
+  # so skipped jobs on a docs-only pull request count as passing, while a failed or
+  # cancelled job, or a job skipped because one it needs failed, does not.
+  required:
+    name: "All required checks passed"
+    if: always()
+    needs: [changes, build_types, build_native, test_pr, lint]
+    runs-on: ubuntu-26.04
+
+    steps:
+      - name: Check the results of the needed jobs
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$RESULTS" | jq -e '
+            .changes.result == "success"
+            and (.changes.outputs.code as $code
+              | [to_entries[] | select(.key != "changes") | .value.result]
+              | all(. == "success" or ($code == "false" and . == "skipped")))
+          ' > /dev/null
