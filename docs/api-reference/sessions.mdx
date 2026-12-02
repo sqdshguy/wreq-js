@@ -160,23 +160,25 @@ fs.writeFileSync('cookies.json', JSON.stringify(session.getAllCookies()));
 
 // Import, in another process
 const restored = await createSession({ browser: 'chrome' });
-restored.setCookies(JSON.parse(fs.readFileSync('cookies.json', 'utf8')), 'https://example.com');
+restored.setCookies(JSON.parse(fs.readFileSync('cookies.json', 'utf8')));
 ```
 
 <ParamField path="cookies" type="SessionCookieInit[]" required>
   Cookies to store. Only `name` and `value` are required; `domain`, `path`, `secure`, `httpOnly`,
-  `sameSite`, and `expiresAtMs` are applied when present.
+  `sameSite`, `expiresAtMs`, and `host` are applied when present.
 </ParamField>
 
 <ParamField path="url" type="string | URL">
-  Origin used to scope host-only cookies — those without a `domain`. Required whenever the batch
-  contains one, unless the cookie carries its own `url` or `host`.
+  Fallback origin for host-only cookies (those without a `domain`) that carry neither a `host` nor
+  a `url` of their own, such as cookies you write by hand or a jar exported by an older version.
 </ParamField>
 
 <Note>
   A cookie with a `domain` describes its own scope. A cookie without one is host-only, and the
-  export carries its `host`, so a jar holding host-only cookies from **several** hosts can be
-  restored without `url`.
+  export carries its `host`, so every cookie returns to the host that set it, also when the jar
+  holds host-only cookies from **several** hosts. A cookie's own `host` takes precedence over the
+  `url` argument: restoring a jar can never move one site's cookie onto another. `host` must be a
+  bare hostname such as `example.com`.
 </Note>
 
 The batch is validated before anything is stored, so a rejected cookie leaves the jar untouched

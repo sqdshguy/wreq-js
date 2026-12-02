@@ -1570,6 +1570,32 @@ fn host_from_url(url: &str) -> Result<String> {
         .ok_or_else(|| anyhow!("URL has no host: {}", url))
 }
 
+/// Check a cookie's `host`: a bare hostname, the way `get_all_session_cookies` exports it.
+/// A port, a path, user info or anything else a URL could carry is refused, because the
+/// value would otherwise scope the cookie to a host other than the one written.
+fn cookie_host(name: &str, host: &str) -> Result<String> {
+    let invalid = || {
+        anyhow!(
+            "Cookie \"{}\" has an invalid host {:?}. Expected a hostname such as \"example.com\"",
+            name,
+            host
+        )
+    };
+
+    let uri: wreq::Uri = format!("https://{}/", host)
+        .parse()
+        .map_err(|_| invalid())?;
+    // The parsed host is the whole input only when nothing else (user info, port) was in it.
+    let is_bare_host = uri.host().is_some_and(|parsed| parsed == host)
+        && uri.path() == "/"
+        && uri.query().is_none();
+    if !is_bare_host {
+        return Err(invalid());
+    }
+
+    Ok(host.to_ascii_lowercase())
+}
+
 /// A cookie to restore into a session jar, mirroring `SessionCookieInfo`.
 #[derive(Debug, Clone)]
 pub struct SessionCookieInput {
@@ -1623,15 +1649,17 @@ pub fn set_session_cookies(
             Some(domain) => domain.trim_start_matches('.').to_owned(),
             None => match input.url.as_deref() {
                 Some(url) => host_from_url(url)?,
-                None => default_host
-                    .clone()
-                    .or_else(|| input.host.clone())
-                    .ok_or_else(|| {
+                // What the cookie says about itself wins over the batch URL, so a restore
+                // cannot move a cookie that one host set onto another.
+                None => match input.host.as_deref() {
+                    Some(host) => cookie_host(name, host)?,
+                    None => default_host.clone().ok_or_else(|| {
                         anyhow!(
                             "Cookie \"{}\" has no domain. Pass a URL or host to scope it",
                             name
                         )
                     })?,
+                },
             },
         };
 

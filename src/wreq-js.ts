@@ -1383,8 +1383,9 @@ export class Session implements SessionHandle {
    * Accepts the output of {@link Session.getAllCookies} directly, which makes a cookie jar
    * round-trip through JSON possible.
    *
-   * Cookies that carry a `domain` scope themselves. A cookie without one is host-only, and `url`,
-   * or its exported `host`, supplies the host it belongs to.
+   * Cookies that carry a `domain` scope themselves. A cookie without one is host-only, and its
+   * exported `host` says where it belongs, so each cookie returns to the host that set it. `url`
+   * is only a fallback for host-only cookies that carry neither a `host` nor a `url` of their own.
    *
    * The batch is validated before anything is stored: if one cookie is rejected the jar is left
    * untouched. Cookies whose `expiresAtMs` is already in the past are dropped rather than stored,
