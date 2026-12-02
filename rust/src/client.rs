@@ -1212,7 +1212,7 @@ mod tests {
         let handle = store_body_stream(Box::pin(futures_util::stream::iter(frames)));
         watch_body_events(handle);
 
-        assert!(HTTP_RUNTIME.block_on(read_body_all(handle)).is_err());
+        assert!(HTTP_RUNTIME.block_on(read_body_all(handle, None)).is_err());
         assert!(!BODY_EVENT_STATES.contains_key(&handle));
     }
 
@@ -1224,7 +1224,7 @@ mod tests {
         // Stands in for the cache evicting a body that sat idle past its time-to-idle.
         BODY_STREAMS.invalidate(&handle);
 
-        assert!(HTTP_RUNTIME.block_on(read_body_all(handle)).is_err());
+        assert!(HTTP_RUNTIME.block_on(read_body_all(handle, None)).is_err());
         assert!(!BODY_EVENT_STATES.contains_key(&handle));
     }
 
