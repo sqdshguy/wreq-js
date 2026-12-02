@@ -132,24 +132,24 @@ const resp = await session.fetch('https://example.com/api');
 
 ### Saving and restoring a jar
 
-Use `setCookies(cookies, url)` to put an exported jar back, attributes and all — the way to persist
+Use `setCookies(cookies)` to put an exported jar back, attributes and all — the way to persist
 a logged-in session between runs:
 
 ```typescript
 const saved = JSON.stringify(session.getAllCookies());
 
 const restored = await createSession({ browser: 'chrome' });
-restored.setCookies(JSON.parse(saved), 'https://example.com');
+restored.setCookies(JSON.parse(saved));
 ```
 
-The `url` scopes cookies that have no `domain` of their own. Those are host-only cookies, and the
-jar keeps their host internally rather than returning it, so the export cannot carry it. If the jar
-holds host-only cookies from more than one host, give each cookie its own `url` instead:
+Every exported cookie carries the `host` it is stored under, so each one returns to the host that
+set it. That includes host-only cookies, which have no `domain` of their own. To set host-only
+cookies for more than one host by hand, give each cookie its own `host`:
 
 ```typescript
 restored.setCookies([
-  { name: 'session_id', value: 'abc123', url: 'https://example.com' },
-  { name: 'consent', value: 'yes', url: 'https://cdn.other.test' },
+  { name: 'session_id', value: 'abc123', host: 'example.com' },
+  { name: 'consent', value: 'yes', host: 'cdn.other.test' },
 ]);
 ```
 

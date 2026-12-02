@@ -1521,6 +1521,8 @@ pub struct SessionCookieInfo {
     pub http_only: bool,
     pub same_site: Option<String>,
     pub expires_at_ms: Option<f64>,
+    /// The canonical host used to store this cookie.
+    pub host: Option<String>,
 }
 
 pub fn get_all_session_cookies(session_id: &str) -> Result<Vec<SessionCookieInfo>> {
@@ -1528,11 +1530,14 @@ pub fn get_all_session_cookies(session_id: &str) -> Result<Vec<SessionCookieInfo
 
     Ok(jar
         .get_all()
-        // wreq's wrapper only answers "is it Lax?" and "is it Strict?", which cannot tell
-        // `SameSite=None` apart from an absent attribute. The raw cookie reports the attribute
-        // itself.
-        .map(cookie::Cookie::from)
         .map(|cookie| {
+            let host = cookie.host().map(|host| host.to_string());
+
+            // wreq's wrapper only answers "is it Lax?" and "is it Strict?", which cannot tell
+            // `SameSite=None` apart from an absent attribute. The raw cookie reports the attribute
+            // itself.
+            let cookie = cookie::Cookie::from(cookie);
+
             let same_site = cookie.same_site().map(|same_site| match same_site {
                 cookie::SameSite::Lax => "lax".to_owned(),
                 cookie::SameSite::Strict => "strict".to_owned(),
@@ -1554,6 +1559,7 @@ pub fn get_all_session_cookies(session_id: &str) -> Result<Vec<SessionCookieInfo
                 http_only: cookie.http_only().unwrap_or(false),
                 same_site,
                 expires_at_ms,
+                host,
             }
         })
         .collect())
@@ -1603,6 +1609,32 @@ fn host_from_url(url: &str) -> Result<String> {
         .ok_or_else(|| anyhow!("URL has no host: {}", url))
 }
 
+/// Check a cookie's `host`: a bare hostname, the way `get_all_session_cookies` exports it.
+/// A port, a path, user info or anything else a URL could carry is refused, because the
+/// value would otherwise scope the cookie to a host other than the one written.
+fn cookie_host(name: &str, host: &str) -> Result<String> {
+    let invalid = || {
+        anyhow!(
+            "Cookie \"{}\" has an invalid host {:?}. Expected a hostname such as \"example.com\"",
+            name,
+            host
+        )
+    };
+
+    let uri: wreq::Uri = format!("https://{}/", host)
+        .parse()
+        .map_err(|_| invalid())?;
+    // The parsed host is the whole input only when nothing else (user info, port) was in it.
+    let is_bare_host = uri.host().is_some_and(|parsed| parsed == host)
+        && uri.path() == "/"
+        && uri.query().is_none();
+    if !is_bare_host {
+        return Err(invalid());
+    }
+
+    Ok(host.to_ascii_lowercase())
+}
+
 /// A cookie to restore into a session jar, mirroring `SessionCookieInfo`.
 #[derive(Debug, Clone)]
 pub struct SessionCookieInput {
@@ -1617,13 +1649,15 @@ pub struct SessionCookieInput {
     /// Origin for this cookie alone, overriding the batch URL. Only consulted for host-only
     /// cookies (those without a `domain`).
     pub url: Option<String>,
+    /// The canonical host used to store this cookie.
+    pub host: Option<String>,
 }
 
 /// Restore a batch of cookies (as exported by `get_all_session_cookies`) into a session jar.
 ///
 /// Cookies that carry a `domain` are self-describing and scope themselves. Host-only cookies have
-/// no `domain` attribute, and the jar keeps their origin host as an internal key it never hands
-/// back, so `default_url` has to say which host they belong to.
+/// no `domain` attribute, so `default_url`, or their exported `host`, says which host they
+/// belong to.
 ///
 /// The whole batch is validated before anything is stored, so a rejected cookie leaves the jar
 /// untouched instead of applying a partial restore.
@@ -1654,13 +1688,17 @@ pub fn set_session_cookies(
             Some(domain) => domain.trim_start_matches('.').to_owned(),
             None => match input.url.as_deref() {
                 Some(url) => host_from_url(url)?,
-                None => default_host.clone().ok_or_else(|| {
-                    anyhow!(
-                        "Cookie \"{}\" has no domain. Host-only cookies lose their origin host \
-                         when exported, so pass a URL to scope them",
-                        name
-                    )
-                })?,
+                // What the cookie says about itself wins over the batch URL, so a restore
+                // cannot move a cookie that one host set onto another.
+                None => match input.host.as_deref() {
+                    Some(host) => cookie_host(name, host)?,
+                    None => default_host.clone().ok_or_else(|| {
+                        anyhow!(
+                            "Cookie \"{}\" has no domain. Pass a URL or host to scope it",
+                            name
+                        )
+                    })?,
+                },
             },
         };
 

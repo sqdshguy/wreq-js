@@ -212,6 +212,99 @@ describe("HTTP sessions", () => {
     }
   });
 
+  test("getAllCookies exports the host so setCookies needs no url", async () => {
+    const source = await createSession({ browser: "chrome_142" });
+    const target = await createSession({ browser: "chrome_142" });
+
+    try {
+      source.setCookie("here", "local", httpUrl("/"));
+      source.setCookie("elsewhere", "remote", "https://example.com/");
+      source.setCookie("shared", "domain; Domain=example.com", "https://example.com/");
+
+      const exported = source.getAllCookies();
+      const hostByName = Object.fromEntries(exported.map((cookie) => [cookie.name, cookie.host]));
+
+      assert.deepStrictEqual(hostByName, {
+        here: new URL(httpUrl("/")).hostname,
+        elsewhere: "example.com",
+        shared: "example.com",
+      });
+
+      target.setCookies(JSON.parse(JSON.stringify(exported)));
+
+      assert.deepStrictEqual(target.getCookies(httpUrl("/")), { here: "local" });
+      assert.deepStrictEqual(target.getCookies("https://example.com/"), { elsewhere: "remote", shared: "domain" });
+      assert.deepStrictEqual(target.getCookies("https://api.example.com/"), { shared: "domain" });
+    } finally {
+      await source.close();
+      await target.close();
+    }
+  });
+
+  test("setCookies keeps each exported cookie on its own host even when a url is passed", async () => {
+    const source = await createSession({ browser: "chrome_142" });
+    const target = await createSession({ browser: "chrome_142" });
+
+    try {
+      // Two sites set a host-only cookie of the same name in one session.
+      source.setCookie("sid", "mine", "https://example.com/");
+      source.setCookie("sid", "theirs", "https://other.test/");
+
+      target.setCookies(JSON.parse(JSON.stringify(source.getAllCookies())), "https://example.com/");
+
+      assert.deepStrictEqual(target.getCookies("https://example.com/"), { sid: "mine" });
+      assert.deepStrictEqual(target.getCookies("https://other.test/"), { sid: "theirs" });
+    } finally {
+      await source.close();
+      await target.close();
+    }
+  });
+
+  test("setCookies url argument scopes host-only cookies that carry no host", async () => {
+    const session = await createSession({ browser: "chrome_142" });
+
+    try {
+      session.setCookies([{ name: "legacy", value: "export" }], httpUrl("/"));
+
+      assert.deepStrictEqual(session.getCookies(httpUrl("/")), { legacy: "export" });
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("setCookies rejects a host that is not a bare hostname", async () => {
+    const session = await createSession({ browser: "chrome_142" });
+
+    try {
+      for (const host of ["example.com:8443", "example.com/path", "user@evil.test", "https://example.com", "", " "]) {
+        assert.throws(
+          () => session.setCookies([{ name: "k", value: "v", host }]),
+          (error: unknown) => error instanceof RequestError && /has an invalid host/.test(error.message),
+          `host ${JSON.stringify(host)} should be rejected`,
+        );
+      }
+      assert.deepStrictEqual(session.getAllCookies(), []);
+
+      session.setCookies([{ name: "k", value: "v", host: "EXAMPLE.com" }]);
+      assert.deepStrictEqual(session.getCookies("https://example.com/"), { k: "v" });
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("setCookies prefers a cookie's url over its host", async () => {
+    const session = await createSession({ browser: "chrome_142" });
+
+    try {
+      session.setCookies([{ name: "both", value: "set", url: httpUrl("/"), host: "example.com" }]);
+
+      assert.deepStrictEqual(session.getCookies(httpUrl("/")), { both: "set" });
+      assert.deepStrictEqual(session.getCookies("https://example.com/"), {});
+    } finally {
+      await session.close();
+    }
+  });
+
   test("setCookies scopes host-only cookies per cookie url", async () => {
     const session = await createSession({ browser: "chrome_142" });
 

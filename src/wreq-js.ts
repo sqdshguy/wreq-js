@@ -1387,14 +1387,9 @@ export class Session implements SessionHandle {
    * Accepts the output of {@link Session.getAllCookies} directly, which makes a cookie jar
    * round-trip through JSON possible.
    *
-   * Cookies that carry a `domain` scope themselves. A cookie without one is host-only, and the
-   * jar keeps its origin host internally rather than returning it, so `url` supplies the host
-   * those cookies belong to. Passing `url` is therefore required whenever the batch contains a
-   * host-only cookie.
-   *
-   * Because that host is missing from the export, a jar holding host-only cookies from several
-   * hosts cannot be restored from `url` alone — every one of them lands on the host `url` names.
-   * Set `url` on the individual cookie to place it precisely.
+   * Cookies that carry a `domain` scope themselves. A cookie without one is host-only, and its
+   * exported `host` says where it belongs, so each cookie returns to the host that set it. `url`
+   * is only a fallback for host-only cookies that carry neither a `host` nor a `url` of their own.
    *
    * The batch is validated before anything is stored: if one cookie is rejected the jar is left
    * untouched. Cookies whose `expiresAtMs` is already in the past are dropped rather than stored,
@@ -1408,7 +1403,7 @@ export class Session implements SessionHandle {
    * const saved = JSON.stringify(session.getAllCookies());
    * // ...later, in another process
    * const restored = await createSession({ browser: 'chrome' });
-   * restored.setCookies(JSON.parse(saved), 'https://example.com');
+   * restored.setCookies(JSON.parse(saved));
    * ```
    */
   setCookies(cookies: SessionCookieInit[], url?: string | URL): void {
