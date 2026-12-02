@@ -2811,9 +2811,8 @@ export async function fetch(input: string | URL | Request, init?: WreqRequestIni
   // If the caller already provides HeaderTuple[], pass it through.
   let headerTuples = mergeHeaderTuples(sessionDefaults?.defaultHeaders, config.headers);
   if (serializedBody.contentType && !hasHeaderName(headerTuples, "content-type")) {
-    if (!headerTuples) {
-      headerTuples = [];
-    }
+    // Copy first: without per-request headers this is the session's own defaults array.
+    headerTuples = headerTuples ? [...headerTuples] : [];
     headerTuples.push(["Content-Type", serializedBody.contentType]);
   }
 
