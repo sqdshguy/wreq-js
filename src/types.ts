@@ -1015,6 +1015,14 @@ export interface WebSocketOptions {
   maxMessageSize?: number;
 
   /**
+   * How long, in milliseconds, `close()` waits for the server to complete the closing
+   * handshake. If the server has not answered by then, the connection is torn down and
+   * the `close` event fires with code 1006.
+   * @default 30000
+   */
+  closeTimeout?: number;
+
+  /**
    * Controls the binary payload type exposed via `MessageEvent.data`.
    * - "nodebuffer": delivers Node.js Buffer instances (default)
    * - "arraybuffer": delivers ArrayBuffer instances

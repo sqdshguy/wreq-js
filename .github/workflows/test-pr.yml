@@ -1,21 +1,52 @@
 name: 🧪 Test (PR)
 
+# No `paths-ignore` here on purpose: a workflow that a path filter keeps from starting
+# reports no checks at all, so a required check would wait forever on a docs-only pull
+# request. The workflow always starts instead. `changes` decides whether the pull request
+# touches anything worth building, the build, test and lint jobs are skipped when it does
+# not, and `required` sums them up. Branch protection on master should require only
+# "All required checks passed", so matrix entries can change without touching it.
 on:
   pull_request:
-    paths-ignore:
-      - 'docs/**'
-      - 'coverage/**'
-      - 'tmp/**'
-      - 'version-bench/**'
-      - '**/*.md'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: "Detect code changes"
+    runs-on: ubuntu-26.04
+    permissions:
+      pull-requests: read
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+
+    steps:
+      - name: Look for changed files outside docs
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          # Fail closed: if the file list cannot be read, build and test as usual.
+          if ! files="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --paginate --jq '.[].filename')"; then
+            echo "Could not list the changed files; running the full workflow."
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          code_files="$(printf '%s\n' "$files" | grep -Ev '^(docs|coverage|tmp|version-bench)/|\.md$' || true)"
+          if [ -z "$files" ] || [ -n "$code_files" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Only docs files changed; build and test steps are skipped."
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build_types:
     name: "Build TypeScript bundle"
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
 
     steps:
@@ -44,6 +75,8 @@ jobs:
           if-no-files-found: error
 
   build_native:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -97,7 +130,9 @@ jobs:
           if-no-files-found: error
 
   test_pr:
-    needs: [build_native, build_types]
+    needs: [changes, build_native, build_types]
+    # No status function here, so success() still applies: a failed build skips the tests.
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -163,6 +198,8 @@ jobs:
 
   lint:
     name: Lint
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
 
     steps:
@@ -183,3 +220,25 @@ jobs:
 
       - name: Check code formatting
         run: npm run ci:biome
+
+  # The one check branch protection requires. It always runs and reads the others' results,
+  # so skipped jobs on a docs-only pull request count as passing, while a failed or
+  # cancelled job, or a job skipped because one it needs failed, does not.
+  required:
+    name: "All required checks passed"
+    if: always()
+    needs: [changes, build_types, build_native, test_pr, lint]
+    runs-on: ubuntu-26.04
+
+    steps:
+      - name: Check the results of the needed jobs
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$RESULTS" | jq -e '
+            .changes.result == "success"
+            and (.changes.outputs.code as $code
+              | [to_entries[] | select(.key != "changes") | .value.result]
+              | all(. == "success" or ($code == "false" and . == "skipped")))
+          ' > /dev/null

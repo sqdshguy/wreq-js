@@ -56,6 +56,11 @@ declare class WebSocket {
   Increase this when the peer sends very large fragmented messages.
 </ParamField>
 
+<ParamField path="closeTimeout" type="number" default="30000">
+  How long, in milliseconds, `close()` waits for the server to complete the closing handshake.
+  If the server has not answered by then, the connection is torn down and the `close` event fires with code `1006`.
+</ParamField>
+
 <ParamField path="binaryType" type="'nodebuffer' | 'arraybuffer' | 'blob'" default="nodebuffer">
   Binary payload format exposed at `event.data`.
 </ParamField>

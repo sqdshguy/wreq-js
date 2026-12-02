@@ -1228,6 +1228,45 @@ mod tests {
         assert!(!BODY_EVENT_STATES.contains_key(&handle));
     }
 
+    /// Response `Set-Cookie` headers reach the session jar through `CookieStore::set_cookies`,
+    /// for HTTP responses (wreq calls it on every hop) and WebSocket handshakes alike.
+    #[test]
+    fn session_jar_refuses_response_cookies_scoped_to_a_public_suffix() {
+        use wreq::cookie::{CookieStore, Cookies};
+        use wreq::header::HeaderValue;
+
+        let sent_to = |jar: &Jar, url: &str| {
+            let uri: wreq::Uri = url.parse().unwrap();
+            match jar.cookies(&uri, wreq::Version::HTTP_11) {
+                Cookies::Compressed(value) => value.to_str().unwrap().to_owned(),
+                Cookies::Empty => String::new(),
+                other => panic!("unexpected cookies for {url}: {other:?}"),
+            }
+        };
+
+        // One tenant of a shared suffix must not plant a cookie on its neighbours.
+        let jar = Jar::default();
+        let attacker: wreq::Uri = "https://attacker.github.io/".parse().unwrap();
+        let set_cookie = [
+            HeaderValue::from_static("sid=fixed; Domain=github.io; Path=/"),
+            HeaderValue::from_static("tld=fixed; Domain=io; Path=/"),
+            HeaderValue::from_static("own=kept; Path=/"),
+        ];
+        jar.set_cookies(&mut set_cookie.iter(), &attacker);
+
+        assert_eq!(sent_to(&jar, "https://victim.github.io/"), "");
+        assert_eq!(sent_to(&jar, "https://github.io/"), "");
+        assert_eq!(sent_to(&jar, "https://attacker.github.io/"), "own=kept");
+
+        // A registrable domain may still share a cookie with its own subdomains.
+        let jar = Jar::default();
+        let site: wreq::Uri = "https://www.example.com/".parse().unwrap();
+        let set_cookie = HeaderValue::from_static("pref=dark; Domain=example.com; Path=/");
+        jar.set_cookies(&mut std::iter::once(&set_cookie), &site);
+
+        assert_eq!(sent_to(&jar, "https://api.example.com/"), "pref=dark");
+    }
+
     fn base_request_options() -> RequestOptions {
         RequestOptions {
             url: "http://127.0.0.1".to_string(),

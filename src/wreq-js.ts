@@ -141,7 +141,11 @@ let nativeBinding: {
   websocketConnect: (options: NativeWebSocketOptions) => Promise<NativeWebSocketConnection>;
   websocketConnectSession: (options: NativeWebSocketSessionOptions) => Promise<NativeWebSocketConnection>;
   websocketSend: (ws: NativeWebSocketConnection, data: string | Buffer) => Promise<void>;
-  websocketClose: (ws: NativeWebSocketConnection, options?: NativeWebSocketCloseOptions) => Promise<void>;
+  websocketClose: (
+    ws: NativeWebSocketConnection,
+    options?: NativeWebSocketCloseOptions,
+    closeTimeoutMs?: number,
+  ) => Promise<void>;
   createSession: (options: NativeSessionOptions) => string;
   clearSession: (sessionId: string) => void;
   dropSession: (sessionId: string) => void;
@@ -3387,6 +3391,13 @@ function normalizeWebSocketSizeOption(value: number | undefined, label: string):
   return value;
 }
 
+function normalizeWebSocketCloseTimeout(value: number): number {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new RequestError("closeTimeout must be a non-negative safe integer (milliseconds)");
+  }
+  return value;
+}
+
 function normalizeStandaloneWebSocketOptions(options?: Partial<WebSocketOptions>): WebSocketOptions {
   const normalized: WebSocketOptions = {};
   if (!options) {
@@ -3422,6 +3433,9 @@ function normalizeStandaloneWebSocketOptions(options?: Partial<WebSocketOptions>
     if (maxMessageSize !== undefined) {
       normalized.maxMessageSize = maxMessageSize;
     }
+  }
+  if (options.closeTimeout !== undefined) {
+    normalized.closeTimeout = normalizeWebSocketCloseTimeout(options.closeTimeout);
   }
   if (options.binaryType !== undefined) {
     if (options.binaryType !== "nodebuffer" && options.binaryType !== "arraybuffer" && options.binaryType !== "blob") {
@@ -3474,6 +3488,9 @@ function normalizeSessionWebSocketOptions(options?: Partial<SessionWebSocketOpti
     if (maxMessageSize !== undefined) {
       normalized.maxMessageSize = maxMessageSize;
     }
+  }
+  if (options.closeTimeout !== undefined) {
+    normalized.closeTimeout = normalizeWebSocketCloseTimeout(options.closeTimeout);
   }
   if (options.binaryType !== undefined) {
     if (options.binaryType !== "nodebuffer" && options.binaryType !== "arraybuffer" && options.binaryType !== "blob") {
@@ -3591,6 +3608,7 @@ export class WebSocket {
   private _connection: NativeWebSocketConnection | undefined;
   private _connectPromise!: Promise<void>;
   private _closeOptions: NativeWebSocketCloseOptions | undefined;
+  private readonly _closeTimeout: number | undefined;
   private _finalizerToken: NativeWebSocketConnection | undefined;
   private _openEventDispatched = false;
   private _openEventQueued = false;
@@ -3617,6 +3635,7 @@ export class WebSocket {
 
     this.url = init.url;
     this.binaryType = init.options.binaryType ?? "nodebuffer";
+    this._closeTimeout = init.options.closeTimeout;
     this._legacyCallbacks = init.legacyCallbacks;
     this._openDispatchMode = init.openDispatchMode;
     this._connectPromise = this.connect(init.connect);
@@ -3965,7 +3984,9 @@ export class WebSocket {
   }
 
   private handleNativeClose(event: NativeWebSocketCloseEvent): void {
-    const wasClean = this.readyState === WebSocket.CLOSING || event.code === 1000;
+    // 1006 is never sent by a peer: it marks a connection that ended without a Close frame,
+    // which includes a close() the server did not answer in time.
+    const wasClean = event.code !== 1006 && (this.readyState === WebSocket.CLOSING || event.code === 1000);
     this.finalizeClosed(event, wasClean);
   }
 
@@ -3998,7 +4019,7 @@ export class WebSocket {
     const connection = this._connection;
     const closeOptions = this._closeOptions;
 
-    void nativeBinding.websocketClose(connection, closeOptions).catch((error) => {
+    void nativeBinding.websocketClose(connection, closeOptions, this._closeTimeout).catch((error) => {
       this.handleNativeError(String(error));
       this.finalizeClosed({ code: 1006, reason: "" }, false);
     });

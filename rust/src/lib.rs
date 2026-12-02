@@ -33,6 +33,7 @@ use wreq::ws::message::Message;
 use wreq_util::{Platform, Profile};
 
 const WS_EVENT_BUFFER: usize = 64;
+const DEFAULT_WS_CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 static REQUEST_CANCELLATIONS: LazyLock<DashMap<u64, CancellationToken>> =
     LazyLock::new(DashMap::new);
 
@@ -1087,6 +1088,8 @@ fn setup_ws_callbacks(
     on_error: Option<Arc<neon::handle::Root<JsFunction>>>,
     callbacks_channel: neon::event::Channel,
 ) -> u64 {
+    let shutdown = connection.shutdown_token();
+    let reader_done = connection.reader_done_token();
     let id = store_connection(connection);
 
     let (events_tx, mut events_rx) = mpsc::channel::<WsEvent>(WS_EVENT_BUFFER);
@@ -1095,7 +1098,16 @@ fn setup_ws_callbacks(
     tokio::spawn(async move {
         let mut close_sent = false;
 
-        while let Some(msg_result) = receiver.next().await {
+        loop {
+            // The token fires when close() gave up waiting for the peer's Close frame.
+            let msg_result = tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => break,
+                next = receiver.next() => match next {
+                    Some(msg_result) => msg_result,
+                    None => break,
+                },
+            };
             match msg_result {
                 Ok(Message::Text(text)) => {
                     if receiver_tx
@@ -1145,6 +1157,7 @@ fn setup_ws_callbacks(
                 .send(WsEvent::Close(abnormal_ws_close_event()))
                 .await;
         }
+        reader_done.cancel();
     });
 
     drop(events_tx);
@@ -1609,14 +1622,35 @@ fn websocket_close(mut cx: FunctionContext) -> JsResult<JsPromise> {
         None => return cx.throw_error("WebSocket connection not found"),
     };
 
+    // How long the peer gets to complete the closing handshake, in milliseconds.
+    let close_timeout = cx
+        .argument_opt(2)
+        .and_then(|v: Handle<JsValue>| v.downcast::<JsNumber, _>(&mut cx).ok())
+        .map(|v| v.value(&mut cx))
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|v| std::time::Duration::from_millis(v as u64))
+        .unwrap_or(DEFAULT_WS_CLOSE_TIMEOUT);
+
     let (deferred, promise) = cx.promise();
     let settle_channel = cx.channel();
 
     HTTP_RUNTIME.spawn(async move {
-        let result = connection.close(close_payload).await;
+        let shutdown = connection.shutdown_token();
+        let reader_done = connection.reader_done_token();
+        // One deadline covers sending the Close frame and waiting for the peer's answer.
+        let deadline = tokio::time::sleep(close_timeout);
+        tokio::pin!(deadline);
+
+        let result = tokio::select! {
+            result = connection.close(close_payload) => result,
+            // The frame could not even be queued (the peer stopped reading); the
+            // shutdown below ends the connection and reports the close.
+            _ = &mut deadline => Ok(()),
+        };
 
         // Remove connection from storage after closing
         remove_connection(id);
+        drop(connection);
 
         deferred.settle_with(&settle_channel, move |mut cx| match result {
             Ok(()) => Ok(cx.undefined()),
@@ -1625,6 +1659,13 @@ fn websocket_close(mut cx: FunctionContext) -> JsResult<JsPromise> {
                 cx.throw_error(error_msg)
             }
         });
+
+        // A peer that never answers the Close frame would otherwise keep the socket,
+        // the reader task and the JS callbacks alive for good.
+        tokio::select! {
+            _ = reader_done.cancelled() => {}
+            _ = &mut deadline => shutdown.cancel(),
+        }
     });
 
     Ok(promise)
