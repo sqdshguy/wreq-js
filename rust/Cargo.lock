@@ -1077,6 +1077,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "psl"
+version = "2.1.269"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "26479a87ea843315db315c144b32ce4a45e0ee4d07309e226d4e97cc11c62285"
+dependencies = [
+ "psl-types",
+]
+
+[[package]]
+name = "psl-types"
+version = "2.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33cb294fe86a74cbcf50d4445b37da762029549ebeea341421c7c70370f86cac"
+
+[[package]]
 name = "quote"
 version = "1.0.42"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1964,6 +1979,7 @@ dependencies = [
  "mime",
  "percent-encoding",
  "pin-project-lite",
+ "psl",
  "socket2",
  "sync_wrapper",
  "system-configuration",
