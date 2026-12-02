@@ -1,28 +1,61 @@
 name: 🧪 Test (PR)
 
+# No `paths-ignore` here on purpose. The jobs below are required status checks on master,
+# and a workflow that a path filter keeps from starting never reports them, so a docs-only
+# pull request could never merge. The workflow always starts; `changes` decides whether a
+# pull request touches anything worth building, and every step of the other jobs is
+# skipped when it does not. A job whose steps are all skipped still reports success under
+# its own name. A job-level `if` would not do: a skipped matrix job reports one check
+# under its unexpanded name, not one per matrix entry.
 on:
   pull_request:
-    paths-ignore:
-      - 'docs/**'
-      - 'coverage/**'
-      - 'tmp/**'
-      - 'version-bench/**'
-      - '**/*.md'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: "Detect code changes"
+    runs-on: ubuntu-26.04
+    permissions:
+      pull-requests: read
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+
+    steps:
+      - name: Look for changed files outside docs
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          # Fail closed: if the file list cannot be read, build and test as usual.
+          if ! files="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --paginate --jq '.[].filename')"; then
+            echo "Could not list the changed files; running the full workflow."
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          code_files="$(printf '%s\n' "$files" | grep -Ev '^(docs|coverage|tmp|version-bench)/|\.md$' || true)"
+          if [ -z "$files" ] || [ -n "$code_files" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Only docs files changed; build and test steps are skipped."
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build_types:
     name: "Build TypeScript bundle"
+    needs: changes
     runs-on: ubuntu-26.04
 
     steps:
       - name: Checkout code
+        if: needs.changes.outputs.code == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
+        if: needs.changes.outputs.code == 'true'
         uses: actions/setup-node@v7
         with:
           # tsdown requires ^22.18.0 || >=24.11.0, so the bundle is built once here
@@ -31,12 +64,15 @@ jobs:
           cache: npm
 
       - name: Install dependencies
+        if: needs.changes.outputs.code == 'true'
         run: npm ci --ignore-scripts
 
       - name: Build TypeScript bundle
+        if: needs.changes.outputs.code == 'true'
         run: npm run build:ts
 
       - name: Upload bundle artifact
+        if: needs.changes.outputs.code == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: dist-bundle
@@ -44,6 +80,7 @@ jobs:
           if-no-files-found: error
 
   build_native:
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
@@ -60,9 +97,11 @@ jobs:
 
     steps:
       - name: Checkout code
+        if: needs.changes.outputs.code == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
+        if: needs.changes.outputs.code == 'true'
         uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -70,26 +109,32 @@ jobs:
           cache: npm
 
       - name: Install Rust
+        if: needs.changes.outputs.code == 'true'
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Rust builds
+        if: needs.changes.outputs.code == 'true'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust -> target
           shared-key: pr-native-${{ matrix.platform-arch }}
 
       - name: Install dependencies
+        if: needs.changes.outputs.code == 'true'
         run: npm ci
 
       - name: Build native module
+        if: needs.changes.outputs.code == 'true'
         run: npm run build:rust
 
       - name: Smoke test native addon
+        if: needs.changes.outputs.code == 'true'
         env:
           WREQ_PLATFORM_ARCH: ${{ matrix.platform-arch }}
         run: node scripts/smoke-native.cjs
 
       - name: Upload native addon artifact
+        if: needs.changes.outputs.code == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: bindings-${{ matrix.platform-arch }}
@@ -97,7 +142,7 @@ jobs:
           if-no-files-found: error
 
   test_pr:
-    needs: [build_native, build_types]
+    needs: [changes, build_native, build_types]
     strategy:
       fail-fast: false
       matrix:
@@ -124,9 +169,11 @@ jobs:
 
     steps:
       - name: Checkout code
+        if: needs.changes.outputs.code == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
+        if: needs.changes.outputs.code == 'true'
         uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
@@ -134,15 +181,18 @@ jobs:
           cache: npm
 
       - name: Install dependencies
+        if: needs.changes.outputs.code == 'true'
         run: npm ci --ignore-scripts
 
       - name: Download native addon artifact
+        if: needs.changes.outputs.code == 'true'
         uses: actions/download-artifact@v8
         with:
           name: bindings-${{ matrix.platform-arch }}
           path: artifacts
 
       - name: Place native addon into rust/
+        if: needs.changes.outputs.code == 'true'
         shell: bash
         run: |
           mkdir -p rust
@@ -151,6 +201,7 @@ jobs:
           ls -la rust/*.node
 
       - name: Download TypeScript bundle
+        if: needs.changes.outputs.code == 'true'
         # The type-conformance test compiles dist/wreq-js.d.ts, so the published
         # bundle has to be present before the suite runs.
         uses: actions/download-artifact@v8
@@ -159,27 +210,34 @@ jobs:
           path: dist
 
       - name: Run tests
+        if: needs.changes.outputs.code == 'true'
         run: npm exec -- tsx src/test/run-with-local-server.ts
 
   lint:
     name: Lint
+    needs: changes
     runs-on: ubuntu-26.04
 
     steps:
       - name: Checkout code
+        if: needs.changes.outputs.code == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
+        if: needs.changes.outputs.code == 'true'
         uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
 
       - name: Install dependencies
+        if: needs.changes.outputs.code == 'true'
         run: npm ci --ignore-scripts
 
       - name: Check TypeScript types
+        if: needs.changes.outputs.code == 'true'
         run: npm run typecheck
 
       - name: Check code formatting
+        if: needs.changes.outputs.code == 'true'
         run: npm run ci:biome
