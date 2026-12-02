@@ -135,7 +135,7 @@ let nativeBinding: {
   request: (options: NativeRequestOptions, requestId: number, enableCancellation?: boolean) => Promise<NativeResponse>;
   cancelRequest: (requestId: number) => void;
   readBodyChunk: (handleId: number) => Promise<Buffer | null>;
-  readBodyAll: (handleId: number) => Promise<Buffer>;
+  readBodyAll: (handleId: number, maxLength?: number) => Promise<Buffer>;
   cancelBody: (handleId: number) => void;
   getProfiles: () => string[];
   websocketConnect: (options: NativeWebSocketOptions) => Promise<NativeWebSocketConnection>;
@@ -924,10 +924,18 @@ export class Response {
   // Track if we can use the fast path (native handle not yet wrapped in a stream)
   private nativeHandleAvailable: boolean;
   private nativeHandle: NativeBodyHandle | null;
+  // Cap on what text()/json()/arrayBuffer()/bytes()/blob()/formData() will buffer.
+  private readonly maxResponseSize: number | undefined;
 
-  constructor(payload: NativeResponse, requestUrl: string, bodySource?: ReadableStream<Uint8Array> | null) {
+  constructor(
+    payload: NativeResponse,
+    requestUrl: string,
+    bodySource?: ReadableStream<Uint8Array> | null,
+    maxResponseSize?: number,
+  ) {
     this.payload = payload;
     this.requestUrl = requestUrl;
+    this.maxResponseSize = maxResponseSize;
     this.status = this.payload.status;
     this.ok = this.status >= 200 && this.status < 300;
     this.headersInit = this.payload.headers;
@@ -1155,7 +1163,7 @@ export class Response {
     }
 
     if (this.bodySource === null) {
-      return new Response(cloneNativeResponse(this.payload), this.requestUrl, null);
+      return new Response(cloneNativeResponse(this.payload), this.requestUrl, null, this.maxResponseSize);
     }
 
     const [branchA, branchB] = this.bodySource.tee();
@@ -1164,7 +1172,7 @@ export class Response {
     this.bodySource = branchA;
     this.bodyStream = undefined;
 
-    return new Response(cloneNativeResponse(this.payload), this.requestUrl, branchB);
+    return new Response(cloneNativeResponse(this.payload), this.requestUrl, branchB, this.maxResponseSize);
   }
 
   private assertBodyAvailable(): void {
@@ -1177,9 +1185,14 @@ export class Response {
     this.assertBodyAvailable();
     this.bodyUsed = true;
 
+    const limit = this.maxResponseSize;
+
     if (this.inlineBody) {
       const bytes = this.inlineBody;
       this.inlineBody = null;
+      if (limit !== undefined && bytes.byteLength > limit) {
+        throw createResponseTooLargeError(limit);
+      }
       return bytes;
     }
 
@@ -1191,7 +1204,7 @@ export class Response {
         throw handle.abortError;
       }
       try {
-        const bytes = await nativeBinding.readBodyAll(this.payload.bodyHandle);
+        const bytes = await nativeBinding.readBodyAll(this.payload.bodyHandle, limit);
         // An abort during the read ends it early; the bytes are incomplete.
         if (handle?.abortError) {
           throw handle.abortError;
@@ -1200,6 +1213,10 @@ export class Response {
       } catch (error) {
         if (handle?.abortError) {
           throw handle.abortError;
+        }
+        // The native read stopped at the limit and closed the connection.
+        if (limit !== undefined && String(error).includes("exceeds maxResponseSize")) {
+          throw createResponseTooLargeError(limit);
         }
         // Handle already consumed or error
         if (String(error).includes("Body handle") && String(error).includes("not found")) {
@@ -1221,6 +1238,7 @@ export class Response {
 
     const reader = stream.getReader();
     const chunks: Buffer[] = [];
+    let received = 0;
 
     try {
       while (true) {
@@ -1230,6 +1248,12 @@ export class Response {
         }
 
         if (value && value.byteLength > 0) {
+          received += value.byteLength;
+          if (limit !== undefined && received > limit) {
+            // Not awaited: a cloned branch's cancel settles only once its sibling is cancelled too.
+            void reader.cancel().catch(() => {});
+            throw createResponseTooLargeError(limit);
+          }
           if (Buffer.isBuffer(value)) {
             chunks.push(value);
           } else {
@@ -1978,6 +2002,20 @@ function validateOperatingSystem(os?: EmulationOS | string): void {
   }
 }
 
+function validateMaxResponseSize(maxResponseSize?: number): void {
+  if (maxResponseSize === undefined) {
+    return;
+  }
+
+  if (!Number.isSafeInteger(maxResponseSize) || maxResponseSize <= 0) {
+    throw new RequestError("maxResponseSize must be a positive integer number of bytes");
+  }
+}
+
+function createResponseTooLargeError(limit: number): RequestError {
+  return new RequestError(`Response body exceeds maxResponseSize (${limit} bytes)`);
+}
+
 function validateTimeout(timeout?: number): void {
   if (timeout === undefined) {
     return;
@@ -2656,6 +2694,7 @@ async function dispatchRequest(
   options: NativeRequestOptions,
   requestUrl: string,
   signal?: AbortSignal | null,
+  maxResponseSize?: number,
 ): Promise<Response> {
   // Fast path when no abort signal is provided: avoid Promise.race/allocation overhead.
   if (!signal) {
@@ -2671,7 +2710,7 @@ async function dispatchRequest(
       throw new RequestError(String(error));
     }
 
-    return new Response(payload, requestUrl);
+    return new Response(payload, requestUrl, undefined, maxResponseSize);
   }
 
   const requestId = generateRequestId();
@@ -2707,7 +2746,7 @@ async function dispatchRequest(
     abortHandler.cleanup();
   }
 
-  const response = new Response(payload, requestUrl);
+  const response = new Response(payload, requestUrl, undefined, maxResponseSize);
   response._bindAbortSignal(signal);
   return response;
 }
@@ -2755,6 +2794,7 @@ export async function fetch(input: string | URL | Request, init?: WreqRequestIni
   if (config.timeout !== undefined) {
     validateTimeout(config.timeout);
   }
+  validateMaxResponseSize(config.maxResponseSize);
   validateTrustStore(config.trustStore);
 
   const method = ensureMethod(config.method);
@@ -2828,7 +2868,7 @@ export async function fetch(input: string | URL | Request, init?: WreqRequestIni
     requestOptions.headers = headerTuples;
   }
 
-  return dispatchRequest(requestOptions, url, config.signal ?? null);
+  return dispatchRequest(requestOptions, url, config.signal ?? null, config.maxResponseSize);
 }
 
 export async function createTransport(options?: CreateTransportOptions): Promise<Transport> {
