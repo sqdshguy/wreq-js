@@ -495,9 +495,13 @@ pub async fn read_body_chunk(handle: u64) -> Result<Option<Bytes>> {
 /// the stream is dropped, which closes the connection, and nothing is handed to JS.
 pub async fn read_body_all(handle: u64, max_len: Option<u64>) -> Result<Bytes> {
     // Left in the map until the body ends so cancelBody() can still reach it.
-    let stream = BODY_STREAMS
-        .get(&handle)
-        .ok_or_else(|| anyhow!("Body handle {} not found", handle))?;
+    let Some(stream) = BODY_STREAMS.get(&handle) else {
+        // The body is gone (evicted after sitting idle), so nothing reads it again. JS does
+        // not call cancelBody() once readBodyAll() has settled, so the event state has to
+        // be released here or it pins the onRequestEvent callback for good.
+        BODY_EVENT_STATES.remove(&handle);
+        return Err(anyhow!("Body handle {} not found", handle));
+    };
 
     let mut guard = stream.stream.lock().await;
     let mut chunks: Vec<Bytes> = Vec::new();
@@ -511,6 +515,8 @@ pub async fn read_body_all(handle: u64, max_len: Option<u64>) -> Result<Bytes> {
             Ok(bytes) => bytes,
             Err(err) => {
                 BODY_STREAMS.remove(&handle);
+                // Same as above: no later call releases the event state for this handle.
+                BODY_EVENT_STATES.remove(&handle);
                 return Err(err.into());
             }
         };
@@ -1181,6 +1187,45 @@ mod tests {
             }
             other => panic!("expected cookies for the ws origin, got {other:?}"),
         }
+    }
+
+    fn watch_body_events(handle: u64) {
+        BODY_EVENT_STATES.insert(
+            handle,
+            BodyEventState {
+                sink: Arc::new(|_| {}),
+                content_length: None,
+                downloaded_bytes: Arc::new(AtomicU64::new(0)),
+                status: 200,
+                url: "http://127.0.0.1/".to_string(),
+            },
+        );
+    }
+
+    #[test]
+    fn read_body_all_releases_event_state_when_the_body_fails() {
+        // wreq::Error has no public constructor; a rejected proxy URI yields one offline.
+        let Err(body_error) = Proxy::all("/") else {
+            panic!("a proxy URI without a scheme should be rejected");
+        };
+        let frames = [Ok(Bytes::from_static(b"partial")), Err(body_error)];
+        let handle = store_body_stream(Box::pin(futures_util::stream::iter(frames)));
+        watch_body_events(handle);
+
+        assert!(HTTP_RUNTIME.block_on(read_body_all(handle)).is_err());
+        assert!(!BODY_EVENT_STATES.contains_key(&handle));
+    }
+
+    #[test]
+    fn read_body_all_releases_event_state_when_the_body_is_gone() {
+        let body = futures_util::stream::empty::<wreq::Result<Bytes>>();
+        let handle = store_body_stream(Box::pin(body));
+        watch_body_events(handle);
+        // Stands in for the cache evicting a body that sat idle past its time-to-idle.
+        BODY_STREAMS.invalidate(&handle);
+
+        assert!(HTTP_RUNTIME.block_on(read_body_all(handle)).is_err());
+        assert!(!BODY_EVENT_STATES.contains_key(&handle));
     }
 
     fn base_request_options() -> RequestOptions {
