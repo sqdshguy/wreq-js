@@ -279,6 +279,16 @@ jobs:
     name: "Smoke: linux-x64-musl"
     runs-on: ubuntu-26.04
 
+    env:
+      # Expected SHA-512 of the musl cross toolchain tarball downloaded below,
+      # as listed for this file in musl-cross.sha512 of the same release and
+      # in https://musl.cc/SHA512SUMS. A download that does not match is never
+      # unpacked, and the digest is part of the cache key, so a restored
+      # toolchain always comes from a download that passed this check. Keep
+      # it equal to the value in build.yml: the release build restores the
+      # cache entry this job saves.
+      MUSL_CROSS_X86_64_SHA512: "52abd1a56e670952116e35d1a62e048a9b6160471d988e16fa0e1611923dd108a581d2e00874af5eb04e4968b1ba32e0eb449a1f15c3e4d5240ebe09caf5a9f3"
+
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -304,7 +314,7 @@ jobs:
         with:
           path: |
             ~/musl-cross
-          key: musl-cross-${{ runner.os }}-x86_64-11-20211120
+          key: musl-cross-${{ runner.os }}-x86_64-11-20211120-${{ env.MUSL_CROSS_X86_64_SHA512 }}
 
       - name: Install musl cross toolchain (x86_64)
         run: |
@@ -317,6 +327,12 @@ jobs:
           if [ ! -d "$TOOLCHAIN_DIR" ]; then
             mkdir -p "$HOME/musl-cross"
             curl -L "$TOOLCHAIN_URL" -o /tmp/x86_64-linux-musl-cross.tgz
+            # Unpack nothing but the pinned tarball.
+            TOOLCHAIN_SHA512="$(sha512sum /tmp/x86_64-linux-musl-cross.tgz | cut -d ' ' -f 1)"
+            if [ "$TOOLCHAIN_SHA512" != "$MUSL_CROSS_X86_64_SHA512" ]; then
+              echo "Error: x86_64-linux-musl-cross.tgz does not match the pinned SHA-512"
+              exit 1
+            fi
             tar -xzf /tmp/x86_64-linux-musl-cross.tgz -C "$HOME/musl-cross"
           fi
 
