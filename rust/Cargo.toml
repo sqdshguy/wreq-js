@@ -10,7 +10,9 @@ crate-type = ["cdylib"]
 
 [dependencies]
 # HTTP client with browser impersonation
-wreq = { version = "0.16.5", default-features = false, features = ["cookies", "gzip", "brotli", "deflate", "zstd", "charset", "system-proxy", "socks", "ws", "stream", "webpki-roots", "tokio-rt"] }
+# "cookies-psl" makes the session jar refuse a cookie whose Domain is a public suffix
+# (com, co.uk, github.io), so one site cannot set cookies for its unrelated neighbours.
+wreq = { version = "0.16.5", default-features = false, features = ["cookies", "cookies-psl", "gzip", "brotli", "deflate", "zstd", "charset", "system-proxy", "socks", "ws", "stream", "webpki-roots", "tokio-rt"] }
 wreq-util = { version = "0.2.1", features = ["emulation-serde", "tokio-rt", "emulation-compression"] }
 webpki-root-certs = "1.0.12"
 
