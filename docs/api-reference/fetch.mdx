@@ -79,6 +79,10 @@ function fetch(input: string | URL | Request, init?: RequestInit): Promise<Respo
   When `true`, prevents browser emulation headers from being automatically added.
 </ParamField>
 
+<ParamField path="maxResponseSize" type="number">
+  Maximum size, in bytes, of the decoded response body that `text()`, `json()`, `arrayBuffer()`, `bytes()`, `blob()` and `formData()` will buffer. A larger body makes the read reject with a `RequestError` and closes the connection. Unset by default (no limit). Set it when fetching from servers you do not control: a small compressed response can inflate to gigabytes. Streaming through `response.body` is not limited.
+</ParamField>
+
 <ParamField path="insecure" type="boolean" default="false">
   When `true`, accepts invalid/self-signed certificates. **Use only in development.**
 </ParamField>

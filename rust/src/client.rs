@@ -490,7 +490,10 @@ pub async fn read_body_chunk(handle: u64) -> Result<Option<Bytes>> {
 }
 
 /// Read entire body into a single buffer. More efficient than streaming for small bodies.
-pub async fn read_body_all(handle: u64) -> Result<Bytes> {
+///
+/// With `max_len`, the read fails as soon as the decoded body passes that many bytes:
+/// the stream is dropped, which closes the connection, and nothing is handed to JS.
+pub async fn read_body_all(handle: u64, max_len: Option<u64>) -> Result<Bytes> {
     // Left in the map until the body ends so cancelBody() can still reach it.
     let stream = BODY_STREAMS
         .get(&handle)
@@ -498,6 +501,9 @@ pub async fn read_body_all(handle: u64) -> Result<Bytes> {
 
     let mut guard = stream.stream.lock().await;
     let mut chunks: Vec<Bytes> = Vec::new();
+    // With a limit, frames are copied here and dropped instead of kept in `chunks`,
+    // so a body sent as many tiny frames cannot pin more memory than the limit.
+    let mut limited: Vec<u8> = Vec::new();
     let mut total_len = 0usize;
 
     while let Some(result) = stream.next(&mut guard).await {
@@ -508,16 +514,39 @@ pub async fn read_body_all(handle: u64) -> Result<Bytes> {
                 return Err(err.into());
             }
         };
-        total_len += bytes.len();
+        total_len = total_len.saturating_add(bytes.len());
+        if let Some(limit) = max_len {
+            if total_len as u64 > limit {
+                *guard = None;
+                drop(guard);
+                BODY_STREAMS.remove(&handle);
+                let message = format!("Response body exceeds maxResponseSize ({limit} bytes)");
+                if let Some((_, state)) = BODY_EVENT_STATES.remove(&handle) {
+                    (state.sink)(RequestEvent::Error {
+                        timestamp_ms: 0,
+                        message: message.clone(),
+                    });
+                }
+                return Err(anyhow!(message));
+            }
+        }
         if let Some(state) = BODY_EVENT_STATES.get(&handle) {
             emit_body_progress(&state, bytes.len() as u64);
         }
-        chunks.push(bytes);
+        if max_len.is_some() {
+            limited.extend_from_slice(&bytes);
+        } else {
+            chunks.push(bytes);
+        }
     }
 
     BODY_STREAMS.remove(&handle);
     if let Some((_, state)) = BODY_EVENT_STATES.remove(&handle) {
         emit_body_complete(&state);
+    }
+
+    if max_len.is_some() {
+        return Ok(Bytes::from(limited));
     }
 
     // Fast path: single chunk or empty
