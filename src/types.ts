@@ -510,6 +510,17 @@ export interface RequestInit {
   compress?: boolean;
 
   /**
+   * Maximum size, in bytes, of the decoded response body that `text()`, `json()`,
+   * `arrayBuffer()`, `bytes()`, `blob()` and `formData()` will buffer. A larger body
+   * makes the read reject with a `RequestError` and closes the connection, which
+   * guards against a server that answers with a decompression bomb or an endless body.
+   *
+   * Streaming through `response.body`, `readable()` or `textStream()` is not limited.
+   * @default undefined (no limit)
+   */
+  maxResponseSize?: number;
+
+  /**
    * Optional callback for structured request lifecycle events emitted by the
    * native bridge.
    */

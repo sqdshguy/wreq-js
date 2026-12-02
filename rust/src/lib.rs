@@ -1049,12 +1049,19 @@ fn cancel_body_stream(mut cx: FunctionContext) -> JsResult<JsUndefined> {
 /// Read entire body into a single Buffer. More efficient than streaming for small responses.
 fn read_body_all(mut cx: FunctionContext) -> JsResult<JsPromise> {
     let handle_id = cx.argument::<JsNumber>(0)?.value(&mut cx) as u64;
+    // Optional cap on the decoded body, in bytes. Absent or not a number: no cap.
+    let max_len = cx
+        .argument_opt(1)
+        .and_then(|v: Handle<JsValue>| v.downcast::<JsNumber, _>(&mut cx).ok())
+        .map(|v| v.value(&mut cx))
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|v| v as u64);
 
     let (deferred, promise) = cx.promise();
     let settle_channel = cx.channel();
 
     HTTP_RUNTIME.spawn(async move {
-        let result = native_read_body_all(handle_id).await;
+        let result = native_read_body_all(handle_id, max_len).await;
 
         deferred.settle_with(&settle_channel, move |mut cx| match result {
             Ok(bytes) => {
