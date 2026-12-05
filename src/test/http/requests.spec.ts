@@ -2,7 +2,7 @@ import assert from "node:assert";
 import { randomUUID } from "node:crypto";
 import { describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { createSession, fetch as wreqFetch } from "../../wreq-js.js";
+import { createSession, createTransport, fetch as wreqFetch, RequestError } from "../../wreq-js.js";
 import { httpUrl, isLocalHttpBase } from "../helpers/http.js";
 
 describe("HTTP requests", () => {
@@ -206,6 +206,57 @@ describe("HTTP requests", () => {
     assert.strictEqual(response.status, 200, "should resolve final redirect target");
     assert.strictEqual(response.url, httpUrl("/json"));
     assert.strictEqual(response.redirected, true, "should mark response as redirected");
+  });
+
+  test("enforces maxRedirects and validates its value", { skip: !isLocalHttpBase }, async () => {
+    await assert.rejects(wreqFetch(httpUrl("/redirect"), { maxRedirects: 0, timeout: 10_000 }), /redirect/i);
+
+    const response = await wreqFetch(httpUrl("/redirect"), { maxRedirects: 1, timeout: 10_000 });
+    assert.strictEqual(response.status, 200);
+
+    for (const value of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "1"]) {
+      await assert.rejects(
+        wreqFetch(httpUrl("/redirect"), { maxRedirects: value as number, timeout: 10_000 }),
+        (error: unknown) => error instanceof RequestError && /non-negative integer/.test(error.message),
+      );
+    }
+  });
+
+  test("rejects non-public addresses only when SSRF protection is enabled", { skip: !isLocalHttpBase }, async () => {
+    const response = await wreqFetch(httpUrl("/get"), { ssrfProtection: false, timeout: 10_000 });
+    assert.strictEqual(response.status, 200);
+
+    const httpsUrl = httpUrl("/get").replace(/^http:/, "https:");
+    await assert.rejects(
+      wreqFetch(httpsUrl, { ssrfProtection: true, timeout: 10_000 }),
+      (error: unknown) =>
+        error instanceof RequestError && error.message.includes("Request URL does not use a public unicast address"),
+    );
+
+    const url = new URL(httpUrl("/get"));
+    await assert.rejects(
+      wreqFetch("https://public.example/get", {
+        ssrfProtection: true,
+        resolve: { "public.example": url.hostname },
+        timeout: 10_000,
+      }),
+      (error: unknown) =>
+        error instanceof RequestError &&
+        error.message.includes("DNS override for public.example is not a public unicast address"),
+    );
+  });
+
+  test("does not mix protected requests with unprotected transports", { skip: !isLocalHttpBase }, async () => {
+    const transport = await createTransport({ ssrfProtection: false });
+    try {
+      await assert.rejects(
+        wreqFetch("https://93.184.216.34/get", { transport, ssrfProtection: true }),
+        (error: unknown) =>
+          error instanceof RequestError && error.message.includes("Transport was created without SSRF protection"),
+      );
+    } finally {
+      await transport.close();
+    }
   });
 
   test("returns 3xx response when redirect is manual", { skip: !isLocalHttpBase }, async () => {
