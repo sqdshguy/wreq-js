@@ -404,6 +404,13 @@ export interface RequestInit {
   redirect?: "follow" | "manual" | "error";
 
   /**
+   * Maximum number of redirects to follow before rejecting with a `RequestError`.
+   * Ignored when `redirect` is `"manual"` or `"error"`.
+   * @default 10
+   */
+  maxRedirects?: number;
+
+  /**
    * Transport instance to use for this request. When provided, transport-level
    * options such as `browser`, `os`, `proxy`, and `insecure` must not be set.
    */
@@ -533,7 +540,15 @@ export interface RequestInit {
    * Streaming through `response.body`, `readable()` or `textStream()` is not limited.
    * @default undefined (no limit)
    */
-  maxResponseSize?: number;
+  maxResponseBodySize?: number;
+
+  /**
+   * Require HTTPS and reject requests to private, local, reserved, or otherwise
+   * non-public unicast addresses. DNS answers and redirects are checked before
+   * each connection. Explicit `resolve` overrides are validated as well.
+   * @default false
+   */
+  ssrfProtection?: boolean;
 
   /**
    * Optional callback for structured request lifecycle events emitted by the
@@ -697,6 +712,13 @@ export interface CreateTransportOptions {
    * Override DNS resolution for specific hosts. See {@link ResolveMap}.
    */
   resolve?: ResolveMap;
+
+  /**
+   * Enable the same SSRF protection offered by per-request `ssrfProtection`.
+   * Transports created without it cannot be used for protected requests.
+   * @default false
+   */
+  ssrfProtection?: boolean;
 
   /**
    * Idle timeout for pooled connections (ms).

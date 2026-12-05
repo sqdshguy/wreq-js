@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
 import { fetch, RequestError } from "../../wreq-js.js";
 
-// maxResponseSize caps what text()/json()/arrayBuffer()/... buffer. It is off unless set.
+// maxResponseBodySize caps what text()/json()/arrayBuffer()/... buffer. It is off unless set.
 
 type Mode = "endless" | "bomb" | "small" | "sized";
 
@@ -74,15 +74,15 @@ async function waitForClose(closedAt: () => number | undefined, withinMs: number
 
 const tooLarge = (limit: number) => (error: unknown) => {
   assert.ok(error instanceof RequestError, `expected RequestError, got ${String(error)}`);
-  assert.strictEqual(error.message, `Response body exceeds maxResponseSize (${limit} bytes)`);
+  assert.strictEqual(error.message, `Response body exceeds maxResponseBodySize (${limit} bytes)`);
   return true;
 };
 
-describe("maxResponseSize", () => {
+describe("maxResponseBodySize", () => {
   test("an endless body is stopped at the limit and the connection is closed", async () => {
     await withServer("endless", async (url, closedAt) => {
       const limit = 1024 * 1024;
-      const response = await fetch(url, { timeout: 10_000, maxResponseSize: limit });
+      const response = await fetch(url, { timeout: 10_000, maxResponseBodySize: limit });
       await assert.rejects(response.arrayBuffer(), tooLarge(limit));
       assert.ok((await waitForClose(closedAt, 2_000)) !== undefined, "socket should close at the limit");
     });
@@ -91,7 +91,7 @@ describe("maxResponseSize", () => {
   test("a gzip body is measured after decompression", async () => {
     await withServer("bomb", async (url) => {
       const limit = 1024 * 1024;
-      const response = await fetch(url, { timeout: 10_000, maxResponseSize: limit });
+      const response = await fetch(url, { timeout: 10_000, maxResponseBodySize: limit });
       await assert.rejects(response.text(), tooLarge(limit));
     });
   });
@@ -99,7 +99,7 @@ describe("maxResponseSize", () => {
   test("the limit also applies once response.body was touched", async () => {
     await withServer("endless", async (url, closedAt) => {
       const limit = 256 * 1024;
-      const response = await fetch(url, { timeout: 10_000, maxResponseSize: limit });
+      const response = await fetch(url, { timeout: 10_000, maxResponseBodySize: limit });
       assert.ok(response.body);
       await assert.rejects(response.arrayBuffer(), tooLarge(limit));
       assert.ok((await waitForClose(closedAt, 2_000)) !== undefined, "socket should close at the limit");
@@ -109,7 +109,7 @@ describe("maxResponseSize", () => {
   test("the limit applies to a body with a Content-Length that was read inline", async () => {
     await withServer("sized", async (url) => {
       const limit = 1024;
-      const response = await fetch(url, { timeout: 10_000, maxResponseSize: limit });
+      const response = await fetch(url, { timeout: 10_000, maxResponseBodySize: limit });
       await assert.rejects(response.text(), tooLarge(limit));
     });
   });
@@ -117,7 +117,7 @@ describe("maxResponseSize", () => {
   test("a clone keeps the limit", async () => {
     await withServer("small", async (url) => {
       const limit = 1024;
-      const response = await fetch(url, { timeout: 10_000, maxResponseSize: limit });
+      const response = await fetch(url, { timeout: 10_000, maxResponseBodySize: limit });
       const copy = response.clone();
       await assert.rejects(copy.text(), tooLarge(limit));
       await response.body?.cancel();
@@ -126,7 +126,7 @@ describe("maxResponseSize", () => {
 
   test("a body within the limit is returned whole", async () => {
     await withServer("small", async (url) => {
-      const response = await fetch(url, { timeout: 10_000, maxResponseSize: SMALL_BODY.byteLength });
+      const response = await fetch(url, { timeout: 10_000, maxResponseBodySize: SMALL_BODY.byteLength });
       const bytes = Buffer.from(await response.arrayBuffer());
       assert.ok(bytes.equals(SMALL_BODY));
     });
@@ -141,7 +141,7 @@ describe("maxResponseSize", () => {
 
   test("streaming is not limited", async () => {
     await withServer("small", async (url) => {
-      const response = await fetch(url, { timeout: 10_000, maxResponseSize: 1024 });
+      const response = await fetch(url, { timeout: 10_000, maxResponseBodySize: 1024 });
       let received = 0;
       for await (const chunk of response.readable()) {
         received += (chunk as Buffer).byteLength;
@@ -153,9 +153,9 @@ describe("maxResponseSize", () => {
   test("rejects a limit that is not a positive integer", async () => {
     for (const value of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "10" as unknown as number]) {
       await assert.rejects(
-        fetch("http://127.0.0.1:9/", { maxResponseSize: value }),
+        fetch("http://127.0.0.1:9/", { maxResponseBodySize: value }),
         (error: unknown) =>
-          error instanceof RequestError && /maxResponseSize must be a positive integer/.test(error.message),
+          error instanceof RequestError && /maxResponseBodySize must be a positive integer/.test(error.message),
       );
     }
   });

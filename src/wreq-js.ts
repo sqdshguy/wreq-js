@@ -106,6 +106,7 @@ interface NativeTransportOptions {
   connectTimeout?: number;
   readTimeout?: number;
   captureDiagnostics?: boolean;
+  ssrfProtection?: boolean;
 }
 
 interface NativeRequestOptions {
@@ -120,6 +121,9 @@ interface NativeRequestOptions {
   resolve?: ResolveMap;
   timeout?: number;
   redirect?: "follow" | "manual" | "error";
+  maxRedirects?: number;
+  ssrfProtection?: boolean;
+  maxResponseBodySize?: number;
   sessionId: string;
   ephemeral: boolean;
   disableDefaultHeaders?: boolean;
@@ -929,17 +933,17 @@ export class Response {
   private nativeHandleAvailable: boolean;
   private nativeHandle: NativeBodyHandle | null;
   // Cap on what text()/json()/arrayBuffer()/bytes()/blob()/formData() will buffer.
-  private readonly maxResponseSize: number | undefined;
+  private readonly maxResponseBodySize: number | undefined;
 
   constructor(
     payload: NativeResponse,
     requestUrl: string,
     bodySource?: ReadableStream<Uint8Array> | null,
-    maxResponseSize?: number,
+    maxResponseBodySize?: number,
   ) {
     this.payload = payload;
     this.requestUrl = requestUrl;
-    this.maxResponseSize = maxResponseSize;
+    this.maxResponseBodySize = maxResponseBodySize;
     this.status = this.payload.status;
     this.ok = this.status >= 200 && this.status < 300;
     this.headersInit = this.payload.headers;
@@ -1167,7 +1171,7 @@ export class Response {
     }
 
     if (this.bodySource === null) {
-      return new Response(cloneNativeResponse(this.payload), this.requestUrl, null, this.maxResponseSize);
+      return new Response(cloneNativeResponse(this.payload), this.requestUrl, null, this.maxResponseBodySize);
     }
 
     const [branchA, branchB] = this.bodySource.tee();
@@ -1176,7 +1180,7 @@ export class Response {
     this.bodySource = branchA;
     this.bodyStream = undefined;
 
-    return new Response(cloneNativeResponse(this.payload), this.requestUrl, branchB, this.maxResponseSize);
+    return new Response(cloneNativeResponse(this.payload), this.requestUrl, branchB, this.maxResponseBodySize);
   }
 
   private assertBodyAvailable(): void {
@@ -1189,7 +1193,7 @@ export class Response {
     this.assertBodyAvailable();
     this.bodyUsed = true;
 
-    const limit = this.maxResponseSize;
+    const limit = this.maxResponseBodySize;
 
     if (this.inlineBody) {
       const bytes = this.inlineBody;
@@ -1219,7 +1223,7 @@ export class Response {
           throw handle.abortError;
         }
         // The native read stopped at the limit and closed the connection.
-        if (limit !== undefined && String(error).includes("exceeds maxResponseSize")) {
+        if (limit !== undefined && String(error).includes("exceeds maxResponseBodySize")) {
           throw createResponseTooLargeError(limit);
         }
         // Handle already consumed or error
@@ -1851,6 +1855,15 @@ function validateRedirectMode(mode?: WreqRequestInit["redirect"]): void {
   throw new RequestError(`Redirect mode '${mode}' is not supported`);
 }
 
+function validateMaxRedirects(maxRedirects?: number): void {
+  if (maxRedirects === undefined) {
+    return;
+  }
+  if (!Number.isSafeInteger(maxRedirects) || maxRedirects < 0) {
+    throw new RequestError("maxRedirects must be a non-negative integer");
+  }
+}
+
 type SerializedBody = {
   body?: Buffer;
   contentType?: string;
@@ -2001,18 +2014,18 @@ function validateOperatingSystem(os?: EmulationOS | string): void {
   }
 }
 
-function validateMaxResponseSize(maxResponseSize?: number): void {
-  if (maxResponseSize === undefined) {
+function validateMaxResponseSize(maxResponseBodySize?: number): void {
+  if (maxResponseBodySize === undefined) {
     return;
   }
 
-  if (!Number.isSafeInteger(maxResponseSize) || maxResponseSize <= 0) {
-    throw new RequestError("maxResponseSize must be a positive integer number of bytes");
+  if (!Number.isSafeInteger(maxResponseBodySize) || maxResponseBodySize <= 0) {
+    throw new RequestError("maxResponseBodySize must be a positive integer number of bytes");
   }
 }
 
 function createResponseTooLargeError(limit: number): RequestError {
-  return new RequestError(`Response body exceeds maxResponseSize (${limit} bytes)`);
+  return new RequestError(`Response body exceeds maxResponseBodySize (${limit} bytes)`);
 }
 
 function validateTimeout(timeout?: number): void {
@@ -2693,7 +2706,7 @@ async function dispatchRequest(
   options: NativeRequestOptions,
   requestUrl: string,
   signal?: AbortSignal | null,
-  maxResponseSize?: number,
+  maxResponseBodySize?: number,
 ): Promise<Response> {
   // Fast path when no abort signal is provided: avoid Promise.race/allocation overhead.
   if (!signal) {
@@ -2709,7 +2722,7 @@ async function dispatchRequest(
       throw new RequestError(String(error));
     }
 
-    return new Response(payload, requestUrl, undefined, maxResponseSize);
+    return new Response(payload, requestUrl, undefined, maxResponseBodySize);
   }
 
   const requestId = generateRequestId();
@@ -2745,7 +2758,7 @@ async function dispatchRequest(
     abortHandler.cleanup();
   }
 
-  const response = new Response(payload, requestUrl, undefined, maxResponseSize);
+  const response = new Response(payload, requestUrl, undefined, maxResponseBodySize);
   response._bindAbortSignal(signal);
   return response;
 }
@@ -2789,11 +2802,12 @@ export async function fetch(input: string | URL | Request, init?: WreqRequestIni
   const sessionDefaults = sessionContext.defaults;
 
   validateRedirectMode(config.redirect);
+  validateMaxRedirects(config.maxRedirects);
 
   if (config.timeout !== undefined) {
     validateTimeout(config.timeout);
   }
-  validateMaxResponseSize(config.maxResponseSize);
+  validateMaxResponseSize(config.maxResponseBodySize);
   validateTrustStore(config.trustStore);
 
   const method = ensureMethod(config.method);
@@ -2856,6 +2870,15 @@ export async function fetch(input: string | URL | Request, init?: WreqRequestIni
   if (config.redirect !== undefined) {
     requestOptions.redirect = config.redirect;
   }
+  if (config.maxRedirects !== undefined) {
+    requestOptions.maxRedirects = config.maxRedirects;
+  }
+  if (config.ssrfProtection !== undefined) {
+    requestOptions.ssrfProtection = config.ssrfProtection;
+  }
+  if (config.maxResponseBodySize !== undefined) {
+    requestOptions.maxResponseBodySize = config.maxResponseBodySize;
+  }
   if (config.disableDefaultHeaders !== undefined) {
     requestOptions.disableDefaultHeaders = config.disableDefaultHeaders;
   }
@@ -2867,7 +2890,7 @@ export async function fetch(input: string | URL | Request, init?: WreqRequestIni
     requestOptions.headers = headerTuples;
   }
 
-  return dispatchRequest(requestOptions, url, config.signal ?? null, config.maxResponseSize);
+  return dispatchRequest(requestOptions, url, config.signal ?? null, config.maxResponseBodySize);
 }
 
 export async function createTransport(options?: CreateTransportOptions): Promise<Transport> {
@@ -2908,6 +2931,7 @@ export async function createTransport(options?: CreateTransportOptions): Promise
       ...(options?.captureDiagnostics !== undefined && {
         captureDiagnostics: options.captureDiagnostics,
       }),
+      ...(options?.ssrfProtection !== undefined && { ssrfProtection: options.ssrfProtection }),
     };
     applyNativeEmulationMode(transportOptions, mode);
 
