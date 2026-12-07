@@ -75,12 +75,20 @@ function fetch(input: string | URL | Request, init?: RequestInit): Promise<Respo
   Redirect handling mode.
 </ParamField>
 
+<ParamField path="maxRedirects" type="number" default="10">
+  Maximum redirects to follow before rejecting with a `RequestError`. Must be a non-negative integer. Ignored when `redirect` is `manual` or `error`.
+</ParamField>
+
 <ParamField path="disableDefaultHeaders" type="boolean" default="false">
   When `true`, prevents browser emulation headers from being automatically added.
 </ParamField>
 
-<ParamField path="maxResponseSize" type="number">
+<ParamField path="maxResponseBodySize" type="number">
   Maximum size, in bytes, of the decoded response body that `text()`, `json()`, `arrayBuffer()`, `bytes()`, `blob()` and `formData()` will buffer. A larger body makes the read reject with a `RequestError` and closes the connection. Unset by default (no limit). Set it when fetching from servers you do not control: a small compressed response can inflate to gigabytes. Streaming through `response.body` is not limited.
+</ParamField>
+
+<ParamField path="ssrfProtection" type="boolean" default="false">
+  Require HTTPS and reject private, local, reserved, and other non-public unicast addresses before each connection. Applies to redirects and validates explicit `resolve` overrides. A protected request cannot use a transport created without `ssrfProtection`.
 </ParamField>
 
 <ParamField path="insecure" type="boolean" default="false">

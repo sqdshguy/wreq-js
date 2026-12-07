@@ -321,6 +321,23 @@ fn js_object_to_request_options(
         other => return cx.throw_type_error(format!("Unsupported redirect mode: {}", other)),
     };
 
+    let max_redirects = obj
+        .get_opt(cx, "maxRedirects")?
+        .and_then(|v: Handle<JsValue>| v.downcast::<JsNumber, _>(cx).ok())
+        .map(|v| v.value(cx) as usize)
+        .unwrap_or(10);
+
+    let ssrf_protection = obj
+        .get_opt(cx, "ssrfProtection")?
+        .and_then(|v: Handle<JsValue>| v.downcast::<JsBoolean, _>(cx).ok())
+        .map(|v| v.value(cx))
+        .unwrap_or(false);
+
+    let max_response_body_size = obj
+        .get_opt(cx, "maxResponseBodySize")?
+        .and_then(|v: Handle<JsValue>| v.downcast::<JsNumber, _>(cx).ok())
+        .map(|v| v.value(cx) as u64);
+
     // Get sessionId (optional)
     let session_id = obj
         .get_opt(cx, "sessionId")?
@@ -409,6 +426,9 @@ fn js_object_to_request_options(
         proxy,
         timeout,
         redirect,
+        max_redirects,
+        ssrf_protection,
+        max_response_body_size,
         session_id,
         ephemeral,
         disable_default_headers,
@@ -846,6 +866,7 @@ fn create_transport(mut cx: FunctionContext) -> JsResult<JsString> {
         connect_timeout_opt,
         read_timeout_opt,
         capture_diagnostics_opt,
+        ssrf_protection_opt,
         resolve,
     ) = if let Some(value) = options_value {
         if value.is_a::<JsUndefined, _>(&mut cx) || value.is_a::<JsNull, _>(&mut cx) {
@@ -862,6 +883,7 @@ fn create_transport(mut cx: FunctionContext) -> JsResult<JsString> {
                 None,
                 None,
                 None,
+                false,
                 Vec::new(),
             )
         } else {
@@ -915,6 +937,11 @@ fn create_transport(mut cx: FunctionContext) -> JsResult<JsString> {
                 .and_then(|v: Handle<JsValue>| v.downcast::<JsBoolean, _>(&mut cx).ok())
                 .map(|v| v.value(&mut cx));
             let resolve = parse_resolve_opt(&mut cx, obj, "resolve")?;
+            let ssrf_protection = obj
+                .get_opt(&mut cx, "ssrfProtection")?
+                .and_then(|v: Handle<JsValue>| v.downcast::<JsBoolean, _>(&mut cx).ok())
+                .map(|v| v.value(&mut cx))
+                .unwrap_or(false);
 
             (
                 browser,
@@ -929,6 +956,7 @@ fn create_transport(mut cx: FunctionContext) -> JsResult<JsString> {
                 connect_timeout,
                 read_timeout,
                 capture_diagnostics,
+                ssrf_protection,
                 resolve,
             )
         }
@@ -946,6 +974,7 @@ fn create_transport(mut cx: FunctionContext) -> JsResult<JsString> {
             None,
             None,
             None,
+            false,
             Vec::new(),
         )
     };
@@ -958,6 +987,7 @@ fn create_transport(mut cx: FunctionContext) -> JsResult<JsString> {
         .map(parse_trust_store_mode)
         .unwrap_or_default();
     let capture_diagnostics = capture_diagnostics_opt.unwrap_or(false);
+    let ssrf_protection = ssrf_protection_opt;
 
     match create_managed_transport(
         browser,
@@ -972,6 +1002,7 @@ fn create_transport(mut cx: FunctionContext) -> JsResult<JsString> {
         connect_timeout_opt,
         read_timeout_opt,
         capture_diagnostics,
+        ssrf_protection,
         resolve,
     ) {
         Ok(id) => Ok(cx.string(id)),
