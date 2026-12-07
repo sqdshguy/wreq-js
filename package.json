@@ -84,14 +84,14 @@
   },
   "homepage": "https://wreq.sqdsh.win",
   "devDependencies": {
-    "@biomejs/biome": "^2.6.9",
+    "@biomejs/biome": "^2.6.10",
     "@napi-rs/cli": "^3.11.1",
     "@types/node": "^26.6.11",
     "@typescript/native-preview": "^7.0.0-dev.20260707.2",
     "c8": "^12.0.0",
     "husky": "^9.1.7",
     "rimraf": "^6.1.4",
-    "tsdown": "^0.23.7",
+    "tsdown": "^0.23.8",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3"
   },
