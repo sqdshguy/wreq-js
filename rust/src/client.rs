@@ -4,7 +4,7 @@ use dashmap::DashMap;
 use futures_util::{Stream, StreamExt};
 use moka::sync::Cache;
 use std::borrow::Cow;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -15,6 +15,7 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use wreq::cookie::Jar;
+use wreq::dns::{Addrs, Name, Resolve, Resolving};
 use wreq::header::OrigHeaderMap;
 use wreq::tls::TlsInfo;
 use wreq::tls::trust::CertStore;
@@ -61,15 +62,72 @@ pub enum RedirectMode {
 }
 
 impl RedirectMode {
-    fn as_policy(self) -> redirect::Policy {
+    fn as_policy(self, max_redirects: usize) -> redirect::Policy {
         match self {
-            RedirectMode::Follow => redirect::Policy::default(),
+            RedirectMode::Follow => redirect::Policy::limited(max_redirects),
             RedirectMode::Manual => redirect::Policy::custom(|attempt| attempt.stop()),
             RedirectMode::Error => redirect::Policy::custom(|attempt| {
                 attempt.error("Redirects are disabled for this request")
             }),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct PublicUnicastResolver;
+
+impl Resolve for PublicUnicastResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let hostname = name.as_str().to_owned();
+        Box::pin(async move {
+            let addresses = Iterator::filter(
+                tokio::net::lookup_host((hostname.as_str(), 0)).await?,
+                |address| is_public_unicast(address.ip()),
+            )
+            .collect::<Vec<_>>();
+            if addresses.is_empty() {
+                return Err(std::io::Error::other(format!(
+                    "{name} does not resolve to a public unicast address"
+                ))
+                .into());
+            }
+            Ok(Box::new(addresses.into_iter()) as Addrs)
+        })
+    }
+}
+
+fn is_public_unicast(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => is_public_ipv4(address),
+        IpAddr::V6(address) => match address.to_ipv4() {
+            Some(address) => is_public_ipv4(address),
+            None => is_public_ipv6(address),
+        },
+    }
+}
+
+fn is_public_ipv4(address: Ipv4Addr) -> bool {
+    let octets = address.octets();
+    !(address.is_private()
+        || address.is_loopback()
+        || address.is_link_local()
+        || address.is_multicast()
+        || address.is_broadcast()
+        || address.is_documentation()
+        || address.is_unspecified()
+        || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+        || octets[0] >= 240)
+}
+
+fn is_public_ipv6(address: Ipv6Addr) -> bool {
+    let segments = address.segments();
+    !(address.is_loopback()
+        || address.is_unspecified()
+        || address.is_unique_local()
+        || address.is_unicast_link_local()
+        || address.is_multicast()
+        || (segments[0] == 0x2001 && segments[1] == 0xdb8)
+        || (segments[0] & 0xffc0) == 0xfec0)
 }
 
 pub type RequestEventSink = Arc<dyn Fn(RequestEvent) + Send + Sync>;
@@ -132,6 +190,9 @@ pub struct RequestOptions {
     pub proxy: Option<Arc<str>>,
     pub timeout: u64,
     pub redirect: RedirectMode,
+    pub max_redirects: usize,
+    pub ssrf_protection: bool,
+    pub max_response_body_size: Option<u64>,
     pub session_id: String,
     pub ephemeral: bool,
     pub disable_default_headers: bool,
@@ -172,6 +233,7 @@ struct SessionConfig {
     connect_timeout: Option<Duration>,
     read_timeout: Option<Duration>,
     capture_diagnostics: bool,
+    ssrf_protection: bool,
     resolve: Vec<(String, Vec<SocketAddr>)>,
 }
 
@@ -188,6 +250,7 @@ impl SessionConfig {
             connect_timeout: options.connect_timeout.map(Duration::from_millis),
             read_timeout: options.read_timeout.map(Duration::from_millis),
             capture_diagnostics: options.capture_diagnostics,
+            ssrf_protection: options.ssrf_protection,
             resolve: options.resolve.clone(),
         }
     }
@@ -195,6 +258,7 @@ impl SessionConfig {
 
 #[derive(Debug, Clone)]
 struct TransportConfig {
+    ssrf_protection: bool,
     browser: Option<BrowserEmulation>,
     browser_os: Option<BrowserEmulationOS>,
     emulation_json: Option<Arc<str>>,
@@ -214,6 +278,7 @@ impl TransportConfig {
     #[inline]
     fn from_request(options: &RequestOptions) -> Self {
         Self {
+            ssrf_protection: options.ssrf_protection,
             browser: options.browser,
             browser_os: options.browser_os,
             emulation_json: options.emulation_json.clone(),
@@ -244,9 +309,11 @@ impl TransportConfig {
         connect_timeout: Option<u64>,
         read_timeout: Option<u64>,
         capture_diagnostics: bool,
+        ssrf_protection: bool,
         resolve: Vec<(String, Vec<SocketAddr>)>,
     ) -> Self {
         Self {
+            ssrf_protection,
             browser,
             browser_os,
             emulation_json,
@@ -268,6 +335,7 @@ impl TransportConfig {
 /// per-request orig_headers can be merged (not replaced) when user headers
 /// are present.
 pub(crate) struct ResolvedClient {
+    pub(crate) ssrf_protection: bool,
     pub(crate) http_client: HttpClient,
     pub(crate) emulation_orig_headers: OrigHeaderMap,
     pub(crate) handshake_cookie_policy: HandshakeCookiePolicy,
@@ -526,7 +594,7 @@ pub async fn read_body_all(handle: u64, max_len: Option<u64>) -> Result<Bytes> {
                 *guard = None;
                 drop(guard);
                 BODY_STREAMS.remove(&handle);
-                let message = format!("Response body exceeds maxResponseSize ({limit} bytes)");
+                let message = format!("Response body exceeds maxResponseBodySize ({limit} bytes)");
                 if let Some((_, state)) = BODY_EVENT_STATES.remove(&handle) {
                     (state.sink)(RequestEvent::Error {
                         timestamp_ms: 0,
@@ -694,8 +762,50 @@ fn client_for_request(options: &RequestOptions) -> Result<Arc<ResolvedClient>> {
     Ok(Arc::new(build_client(&config)?))
 }
 
+fn assert_ssrf_safe_request(options: &RequestOptions) -> Result<()> {
+    if !options.ssrf_protection {
+        return Ok(());
+    }
+
+    let uri = options
+        .url
+        .parse::<wreq::Uri>()
+        .context("Invalid request URL")?;
+    if uri.scheme_str() != Some("https") {
+        return Err(anyhow!("SSRF protection requires HTTPS"));
+    }
+
+    if let Some(host) = uri.host() {
+        let host = host
+            .strip_prefix('[')
+            .and_then(|host| host.strip_suffix(']'))
+            .unwrap_or(host);
+        if let Ok(address) = host.parse::<IpAddr>() {
+            if !is_public_unicast(address) {
+                return Err(anyhow!("Request URL does not use a public unicast address"));
+            }
+        }
+    }
+
+    for (host, addresses) in &options.resolve {
+        for address in addresses {
+            if !is_public_unicast(address.ip()) {
+                return Err(anyhow!(
+                    "DNS override for {host} is not a public unicast address"
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 pub async fn make_request(options: RequestOptions) -> Result<Response> {
+    assert_ssrf_safe_request(&options)?;
     let resolved = client_for_request(&options)?;
+    if options.ssrf_protection && !resolved.ssrf_protection {
+        return Err(anyhow!("Transport was created without SSRF protection"));
+    }
 
     // Resolve cookie jar: ephemeral gets a fresh jar, sessions share one
     let cookie_jar = if options.ephemeral {
@@ -719,6 +829,8 @@ async fn make_request_inner(
         body,
         timeout,
         redirect,
+        max_redirects,
+        max_response_body_size,
         disable_default_headers,
         compress,
         capture_diagnostics,
@@ -775,7 +887,7 @@ async fn make_request_inner(
     }
 
     // Apply redirect policy
-    request = request.redirect(redirect.as_policy());
+    request = request.redirect(redirect.as_policy(max_redirects));
 
     // Apply body if present
     if let Some(body) = body {
@@ -853,7 +965,9 @@ async fn make_request_inner(
 
     let (body_handle, body_bytes) = if allows_body {
         let inline_eligible = content_length
-            .map(|len| len <= INLINE_BODY_MAX)
+            .map(|len| {
+                len <= INLINE_BODY_MAX && max_response_body_size.is_none_or(|limit| len <= limit)
+            })
             .unwrap_or(false);
 
         if inline_eligible {
@@ -933,6 +1047,10 @@ fn build_client(config: &TransportConfig) -> Result<ResolvedClient> {
 
     let mut client_builder = HttpClient::builder().emulation(emulation);
 
+    if config.ssrf_protection {
+        client_builder = client_builder.dns_resolver(PublicUnicastResolver);
+    }
+
     if let Some(proxy_url) = config.proxy.as_deref() {
         let proxy = Proxy::all(proxy_url).context("Failed to create proxy")?;
         client_builder = client_builder.proxy(proxy);
@@ -976,6 +1094,7 @@ fn build_client(config: &TransportConfig) -> Result<ResolvedClient> {
         .build()
         .context("Failed to build HTTP client")?;
     Ok(ResolvedClient {
+        ssrf_protection: config.ssrf_protection,
         http_client,
         emulation_orig_headers,
         handshake_cookie_policy: HandshakeCookiePolicy::for_browser(config.browser),
@@ -994,6 +1113,10 @@ fn build_ephemeral_client(config: &SessionConfig) -> Result<ResolvedClient> {
     let mut client_builder = HttpClient::builder()
         .emulation(emulation)
         .pool_max_idle_per_host(0);
+
+    if config.ssrf_protection {
+        client_builder = client_builder.dns_resolver(PublicUnicastResolver);
+    }
 
     if let Some(proxy_url) = config.proxy.as_deref() {
         let proxy = Proxy::all(proxy_url).context("Failed to create proxy")?;
@@ -1026,6 +1149,7 @@ fn build_ephemeral_client(config: &SessionConfig) -> Result<ResolvedClient> {
         .build()
         .context("Failed to build HTTP client")?;
     Ok(ResolvedClient {
+        ssrf_protection: config.ssrf_protection,
         http_client,
         emulation_orig_headers,
         handshake_cookie_policy: HandshakeCookiePolicy::for_browser(config.browser),
@@ -1078,6 +1202,7 @@ pub fn create_managed_transport(
     connect_timeout: Option<u64>,
     read_timeout: Option<u64>,
     capture_diagnostics: bool,
+    ssrf_protection: bool,
     resolve: Vec<(String, Vec<SocketAddr>)>,
 ) -> Result<String> {
     let config = TransportConfig::new(
@@ -1093,6 +1218,7 @@ pub fn create_managed_transport(
         connect_timeout,
         read_timeout,
         capture_diagnostics,
+        ssrf_protection,
         resolve,
     );
     TRANSPORT_MANAGER.create_transport(config)
@@ -1138,18 +1264,35 @@ mod tests {
                 "{label}"
             );
         }
-        for label in ["firefox_151", "firefox_android_135", "safari_26.4", "safari_ios_26.2", "okhttp_5"] {
+        for label in [
+            "firefox_151",
+            "firefox_android_135",
+            "safari_26.4",
+            "safari_ios_26.2",
+            "okhttp_5",
+        ] {
             assert_eq!(
                 HandshakeCookiePolicy::for_browser(Some(parse(label))),
                 HandshakeCookiePolicy::AnyStatus,
                 "{label}"
             );
         }
-        assert_eq!(HandshakeCookiePolicy::for_browser(None), HandshakeCookiePolicy::AnyStatus);
+        assert_eq!(
+            HandshakeCookiePolicy::for_browser(None),
+            HandshakeCookiePolicy::AnyStatus
+        );
 
         let chromium = HandshakeCookiePolicy::Chromium;
-        assert!([101, 401, 407].iter().all(|&status| chromium.keeps_cookies_from(status)));
-        assert!([200, 302, 403, 404, 500].iter().all(|&status| !chromium.keeps_cookies_from(status)));
+        assert!(
+            [101, 401, 407]
+                .iter()
+                .all(|&status| chromium.keeps_cookies_from(status))
+        );
+        assert!(
+            [200, 302, 403, 404, 500]
+                .iter()
+                .all(|&status| !chromium.keeps_cookies_from(status))
+        );
         assert!(HandshakeCookiePolicy::AnyStatus.keeps_cookies_from(403));
     }
 
@@ -1279,6 +1422,9 @@ mod tests {
             proxy: None,
             timeout: 5_000,
             redirect: RedirectMode::Follow,
+            max_redirects: 10,
+            ssrf_protection: false,
+            max_response_body_size: None,
             session_id: "test-session".to_string(),
             ephemeral: true,
             disable_default_headers: false,
@@ -1324,15 +1470,19 @@ mod tests {
             vec!["127.0.0.1:0".parse().unwrap()],
         )];
         client_for_request(&pinned).expect("pinned client");
-        assert!(!EPHEMERAL_MANAGER
-            .cache
-            .contains_key(&SessionConfig::from_request(&pinned)));
+        assert!(
+            !EPHEMERAL_MANAGER
+                .cache
+                .contains_key(&SessionConfig::from_request(&pinned))
+        );
 
         let unpinned = base_request_options();
         client_for_request(&unpinned).expect("unpinned client");
-        assert!(EPHEMERAL_MANAGER
-            .cache
-            .contains_key(&SessionConfig::from_request(&unpinned)));
+        assert!(
+            EPHEMERAL_MANAGER
+                .cache
+                .contains_key(&SessionConfig::from_request(&unpinned))
+        );
     }
 
     #[test]
