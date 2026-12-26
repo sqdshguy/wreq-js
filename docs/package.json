@@ -5,6 +5,6 @@
     "dev": "mint dev"
   },
   "devDependencies": {
-    "mint": "^4.3.166"
+    "mint": "^4.3.205"
   }
 }
