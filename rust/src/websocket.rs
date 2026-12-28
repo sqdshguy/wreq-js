@@ -13,7 +13,8 @@ use wreq::ws::message::{CloseCode, CloseFrame, Message};
 use wreq::ws::{WebSocket, WebSocketRequestBuilder};
 
 use crate::client::{
-    HandshakeCookiePolicy, cookie_origin_uri, get_session_cookie_jar, get_transport_resolved,
+    HandshakeCookiePolicy, TrustStoreMode, build_cert_store, cookie_origin_uri,
+    get_session_cookie_jar, get_transport_resolved,
 };
 use crate::custom_emulation::resolve_emulation;
 use wreq_util::{Platform as BrowserEmulationOS, Profile as BrowserEmulation};
@@ -150,7 +151,9 @@ pub async fn connect_websocket(
         options.emulation_json.as_deref(),
     )?;
     let emulation_orig_headers = emulation.orig_headers.clone();
-    let mut client_builder = wreq::Client::builder().emulation(emulation);
+    let mut client_builder = wreq::Client::builder()
+        .emulation(emulation)
+        .tls_cert_store(build_cert_store(TrustStoreMode::Combined)?);
 
     // Apply proxy if present
     if let Some(proxy_url) = options.proxy.as_deref() {

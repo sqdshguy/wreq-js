@@ -415,7 +415,7 @@ fn next_body_handle() -> u64 {
     NEXT_BODY_HANDLE.fetch_add(1, Ordering::Relaxed)
 }
 
-fn build_cert_store(mode: TrustStoreMode) -> Result<CertStore> {
+pub(crate) fn build_cert_store(mode: TrustStoreMode) -> Result<CertStore> {
     match mode {
         TrustStoreMode::Mozilla => CertStore::builder()
             .add_der_certs(webpki_root_certs::TLS_SERVER_ROOT_CERTS)
