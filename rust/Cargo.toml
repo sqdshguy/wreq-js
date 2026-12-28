@@ -32,7 +32,7 @@ neon = { version = "1.1.2", default-features = false, features = ["napi-6"] }
 dashmap = "6.2.1"
 
 # Serialization
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 
 # Error handling
@@ -47,7 +47,7 @@ moka = { version = "0.12.16", features = ["sync"] }
 uuid = { version = "1.29.3", features = ["v4"] }
 
 [build-dependencies]
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 wreq-util = { version = "0.2.1", features = ["emulation-serde", "tokio-rt", "emulation-compression"] }
 
