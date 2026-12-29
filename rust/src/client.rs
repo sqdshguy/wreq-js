@@ -339,10 +339,18 @@ pub type ResponseBodyStream = Pin<Box<dyn Stream<Item = wreq::Result<Bytes>> + S
 #[derive(Clone)]
 struct BodyEventState {
     sink: RequestEventSink,
+    /// When the request started; event timestamps count from here.
+    started: Instant,
     content_length: Option<u64>,
     downloaded_bytes: Arc<AtomicU64>,
     status: u16,
     url: String,
+}
+
+impl BodyEventState {
+    fn timestamp_ms(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
+    }
 }
 
 struct StoredBody {
@@ -391,21 +399,33 @@ fn emit_body_progress(state: &BodyEventState, chunk_len: u64) {
         .fetch_add(chunk_len, Ordering::Relaxed)
         + chunk_len;
     (state.sink)(RequestEvent::BodyProgress {
-        timestamp_ms: 0,
+        timestamp_ms: state.timestamp_ms(),
         downloaded_bytes: downloaded,
         content_length: state.content_length,
     });
 }
 
+/// Report a body that could not be read to its end and release its event state. JS does not
+/// call cancelBody() once a read has settled, so nothing else would release it and the
+/// onRequestEvent callback would stay pinned for good.
+fn emit_body_error(handle: u64, message: String) {
+    if let Some((_, state)) = BODY_EVENT_STATES.remove(&handle) {
+        (state.sink)(RequestEvent::Error {
+            timestamp_ms: state.timestamp_ms(),
+            message,
+        });
+    }
+}
+
 fn emit_body_complete(state: &BodyEventState) {
     let downloaded = state.downloaded_bytes.load(Ordering::Relaxed);
     (state.sink)(RequestEvent::BodyComplete {
-        timestamp_ms: 0,
+        timestamp_ms: state.timestamp_ms(),
         downloaded_bytes: downloaded,
         content_length: state.content_length,
     });
     (state.sink)(RequestEvent::Done {
-        timestamp_ms: 0,
+        timestamp_ms: state.timestamp_ms(),
         status: state.status,
         url: state.url.clone(),
     });
@@ -471,13 +491,9 @@ pub async fn read_body_chunk(handle: u64) -> Result<Option<Bytes>> {
         }
         Some(Err(err)) => {
             BODY_STREAMS.invalidate(&handle);
-            if let Some((_, state)) = BODY_EVENT_STATES.remove(&handle) {
-                (state.sink)(RequestEvent::Error {
-                    timestamp_ms: 0,
-                    message: format!("{:#}", err),
-                });
-            }
-            Err(err.into())
+            let err = anyhow::Error::from(err);
+            emit_body_error(handle, format!("{err:#}"));
+            Err(err)
         }
         None => {
             BODY_STREAMS.invalidate(&handle);
@@ -496,11 +512,10 @@ pub async fn read_body_chunk(handle: u64) -> Result<Option<Bytes>> {
 pub async fn read_body_all(handle: u64, max_len: Option<u64>) -> Result<Bytes> {
     // Left in the map until the body ends so cancelBody() can still reach it.
     let Some(stream) = BODY_STREAMS.get(&handle) else {
-        // The body is gone (evicted after sitting idle), so nothing reads it again. JS does
-        // not call cancelBody() once readBodyAll() has settled, so the event state has to
-        // be released here or it pins the onRequestEvent callback for good.
-        BODY_EVENT_STATES.remove(&handle);
-        return Err(anyhow!("Body handle {} not found", handle));
+        // The body is gone (evicted after sitting idle), so nothing reads it again.
+        let message = format!("Body handle {handle} not found");
+        emit_body_error(handle, message.clone());
+        return Err(anyhow!(message));
     };
 
     let mut guard = stream.stream.lock().await;
@@ -515,9 +530,9 @@ pub async fn read_body_all(handle: u64, max_len: Option<u64>) -> Result<Bytes> {
             Ok(bytes) => bytes,
             Err(err) => {
                 BODY_STREAMS.remove(&handle);
-                // Same as above: no later call releases the event state for this handle.
-                BODY_EVENT_STATES.remove(&handle);
-                return Err(err.into());
+                let err = anyhow::Error::from(err);
+                emit_body_error(handle, format!("{err:#}"));
+                return Err(err);
             }
         };
         total_len = total_len.saturating_add(bytes.len());
@@ -527,12 +542,7 @@ pub async fn read_body_all(handle: u64, max_len: Option<u64>) -> Result<Bytes> {
                 drop(guard);
                 BODY_STREAMS.remove(&handle);
                 let message = format!("Response body exceeds maxResponseSize ({limit} bytes)");
-                if let Some((_, state)) = BODY_EVENT_STATES.remove(&handle) {
-                    (state.sink)(RequestEvent::Error {
-                        timestamp_ms: 0,
-                        message: message.clone(),
-                    });
-                }
+                emit_body_error(handle, message.clone());
                 return Err(anyhow!(message));
             }
         }
@@ -885,6 +895,7 @@ async fn make_request_inner(
                     handle,
                     BodyEventState {
                         sink: sink.clone(),
+                        started: start,
                         content_length,
                         downloaded_bytes: Arc::new(AtomicU64::new(0)),
                         status,
@@ -1189,17 +1200,26 @@ mod tests {
         }
     }
 
-    fn watch_body_events(handle: u64) {
+    /// Records the messages of the error events reported for `handle`.
+    fn watch_body_events(handle: u64) -> Arc<StdMutex<Vec<String>>> {
+        let errors = Arc::new(StdMutex::new(Vec::new()));
+        let recorded = errors.clone();
         BODY_EVENT_STATES.insert(
             handle,
             BodyEventState {
-                sink: Arc::new(|_| {}),
+                sink: Arc::new(move |event| {
+                    if let RequestEvent::Error { message, .. } = event {
+                        recorded.lock().unwrap().push(message);
+                    }
+                }),
+                started: Instant::now(),
                 content_length: None,
                 downloaded_bytes: Arc::new(AtomicU64::new(0)),
                 status: 200,
                 url: "http://127.0.0.1/".to_string(),
             },
         );
+        errors
     }
 
     #[test]
@@ -1210,9 +1230,12 @@ mod tests {
         };
         let frames = [Ok(Bytes::from_static(b"partial")), Err(body_error)];
         let handle = store_body_stream(Box::pin(futures_util::stream::iter(frames)));
-        watch_body_events(handle);
+        let errors = watch_body_events(handle);
 
-        assert!(HTTP_RUNTIME.block_on(read_body_all(handle, None)).is_err());
+        let error = HTTP_RUNTIME
+            .block_on(read_body_all(handle, None))
+            .unwrap_err();
+        assert_eq!(*errors.lock().unwrap(), [format!("{error:#}")]);
         assert!(!BODY_EVENT_STATES.contains_key(&handle));
     }
 
@@ -1220,11 +1243,14 @@ mod tests {
     fn read_body_all_releases_event_state_when_the_body_is_gone() {
         let body = futures_util::stream::empty::<wreq::Result<Bytes>>();
         let handle = store_body_stream(Box::pin(body));
-        watch_body_events(handle);
+        let errors = watch_body_events(handle);
         // Stands in for the cache evicting a body that sat idle past its time-to-idle.
         BODY_STREAMS.invalidate(&handle);
 
-        assert!(HTTP_RUNTIME.block_on(read_body_all(handle, None)).is_err());
+        let error = HTTP_RUNTIME
+            .block_on(read_body_all(handle, None))
+            .unwrap_err();
+        assert_eq!(*errors.lock().unwrap(), [format!("{error:#}")]);
         assert!(!BODY_EVENT_STATES.contains_key(&handle));
     }
 
