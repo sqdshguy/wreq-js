@@ -24,6 +24,21 @@ describe("HTTP sessions", () => {
     }
   });
 
+  test("sessionId alone selects the session's cookie jar", async () => {
+    const session = await createSession({ browser: "chrome_142" });
+    const cookiesUrl = httpUrl("/cookies");
+
+    try {
+      session.setCookie("token", "abc123", cookiesUrl);
+
+      const response = await wreqFetch(cookiesUrl, { sessionId: session.id, timeout: 10_000 });
+      const body = await response.json<{ cookies: Record<string, string> }>();
+      assert.strictEqual(body.cookies.token, "abc123");
+    } finally {
+      await session.close();
+    }
+  });
+
   test("recreating a disposed session id starts with an empty cookie jar", async () => {
     const sessionId = `cookie-disposed-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const cookiesUrl = httpUrl("/cookies");
