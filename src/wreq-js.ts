@@ -3985,8 +3985,9 @@ export class WebSocket {
 
   private handleNativeClose(event: NativeWebSocketCloseEvent): void {
     // 1006 is never sent by a peer: it marks a connection that ended without a Close frame,
-    // which includes a close() the server did not answer in time.
-    const wasClean = event.code !== 1006 && (this.readyState === WebSocket.CLOSING || event.code === 1000);
+    // which includes a close() the server did not answer in time. Any other code comes from
+    // a completed closing handshake, whichever side started it.
+    const wasClean = event.code !== 1006;
     this.finalizeClosed(event, wasClean);
   }
 

@@ -101,6 +101,16 @@ impl WsConnection {
             .await
     }
 
+    /// Write out what the protocol layer queued on its own, such as the answer to the
+    /// peer's Close frame.
+    pub async fn flush(&self) -> Result<()> {
+        let mut sender = self.sender.lock().await;
+        sender
+            .flush()
+            .await
+            .context("Failed to flush the WebSocket")
+    }
+
     /// Send the Close frame. The peer's answer arrives through the reader.
     pub async fn close(&self, close_payload: Option<WsClosePayload>) -> Result<()> {
         let close_message = match close_payload {

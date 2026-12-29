@@ -34,6 +34,8 @@ use wreq_util::{Platform, Profile};
 
 const WS_EVENT_BUFFER: usize = 64;
 const DEFAULT_WS_CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+// How long to try to answer a server's Close frame before dropping the connection.
+const WS_CLOSE_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 static REQUEST_CANCELLATIONS: LazyLock<DashMap<u64, CancellationToken>> =
     LazyLock::new(DashMap::new);
 
@@ -1091,6 +1093,8 @@ fn setup_ws_callbacks(
     let shutdown = connection.shutdown_token();
     let reader_done = connection.reader_done_token();
     let id = store_connection(connection);
+    // Kept by the reader because a concurrent close() removes the stored one.
+    let reader_connection = get_connection(id);
 
     let (events_tx, mut events_rx) = mpsc::channel::<WsEvent>(WS_EVENT_BUFFER);
     let receiver_tx = events_tx.clone();
@@ -1136,6 +1140,12 @@ fn setup_ws_callbacks(
                         .unwrap_or_else(default_ws_close_event);
                     let _ = receiver_tx.send(WsEvent::Close(close_event)).await;
                     close_sent = true;
+                    // The answer to the peer's Close frame is only queued so far. Dropping the
+                    // connection now would leave the peer with an abnormal closure (1006).
+                    if let Some(connection) = &reader_connection {
+                        let _ =
+                            tokio::time::timeout(WS_CLOSE_REPLY_TIMEOUT, connection.flush()).await;
+                    }
                     break;
                 }
                 Ok(_) => {
