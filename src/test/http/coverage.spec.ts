@@ -536,6 +536,19 @@ describe("Response helpers", () => {
     assert.strictEqual(empty.body, null);
   });
 
+  test("clone() of an inline body does not share memory with the original", async () => {
+    // Like the native layer's Buffers, this one owns its whole ArrayBuffer.
+    const bodyBytes = Buffer.from(new TextEncoder().encode("hello").buffer);
+    const payload = makePayload({ bodyBytes, contentLength: 5 });
+    const response = new Response(payload as never, "http://example.com/final");
+    const first = response.clone();
+    const second = response.clone();
+
+    new Uint8Array(await response.arrayBuffer()).fill(0);
+    (await first.bytes()).fill(0);
+    assert.strictEqual(await second.text(), "hello");
+  });
+
   test("supports blob and formData helpers", async () => {
     const blobResponse = new Response(
       makePayload({
