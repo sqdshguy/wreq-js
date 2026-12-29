@@ -1509,7 +1509,6 @@ export class Session implements SessionHandle {
 }
 
 function resolveSessionContext(config: WreqRequestInit): SessionResolution {
-  const requestedMode = config.cookieMode ?? "ephemeral";
   const sessionCandidate = config.session;
   const providedSessionId = typeof config.sessionId === "string" ? config.sessionId.trim() : undefined;
 
@@ -1539,7 +1538,7 @@ function resolveSessionContext(config: WreqRequestInit): SessionResolution {
       throw new RequestError("sessionId must not be empty");
     }
 
-    if (requestedMode === "ephemeral") {
+    if (config.cookieMode === "ephemeral") {
       throw new RequestError("cookieMode 'ephemeral' cannot be combined with sessionId");
     }
 
@@ -1550,7 +1549,7 @@ function resolveSessionContext(config: WreqRequestInit): SessionResolution {
     };
   }
 
-  if (requestedMode === "session") {
+  if (config.cookieMode === "session") {
     throw new RequestError("cookieMode 'session' requires a session or sessionId");
   }
 
