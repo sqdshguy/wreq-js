@@ -1222,9 +1222,10 @@ export class Response {
         if (limit !== undefined && String(error).includes("exceeds maxResponseSize")) {
           throw createResponseTooLargeError(limit);
         }
-        // Handle already consumed or error
+        // The native layer drops a body that nobody read for a while. An empty result
+        // would be indistinguishable from a response that really had no content.
         if (String(error).includes("Body handle") && String(error).includes("not found")) {
-          return Buffer.alloc(0);
+          throw new RequestError("Response body is no longer available: it was not read in time and has been released");
         }
         throw error;
       } finally {

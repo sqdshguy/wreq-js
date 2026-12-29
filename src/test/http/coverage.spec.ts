@@ -478,6 +478,15 @@ describe("Response helpers", () => {
     assert.strictEqual(invalid.redirected, true);
   });
 
+  test("rejects instead of returning an empty body when the native body is gone", async () => {
+    // A handle that was never issued stands in for one released after sitting idle.
+    const response = new Response(makePayload({ bodyHandle: 2 ** 40 }) as never, "http://example.com/final");
+    await assert.rejects(
+      response.text(),
+      (error: unknown) => error instanceof RequestError && /no longer available/.test(error.message),
+    );
+  });
+
   test("exposes status text, headers, and cookies", () => {
     const response = new Response(
       makePayload({
