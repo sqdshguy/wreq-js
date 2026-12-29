@@ -4138,6 +4138,18 @@ export class WebSocket {
     throw new TypeError("WebSocket data must be a string, Buffer, ArrayBuffer, ArrayBufferView, or Blob");
   }
 
+  // send() queues the message, so binary data is copied right away: the caller may reuse
+  // its buffer as soon as send() returns. Strings and Blobs are immutable.
+  private snapshotSendData(data: string | Buffer | ArrayBuffer | ArrayBufferView | Blob): string | Buffer | Blob {
+    if (data instanceof ArrayBuffer) {
+      return Buffer.from(new Uint8Array(data));
+    }
+    if (ArrayBuffer.isView(data)) {
+      return Buffer.from(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+    }
+    return data;
+  }
+
   private async normalizeSendPayload(
     data: string | Buffer | ArrayBuffer | ArrayBufferView | Blob,
   ): Promise<string | Buffer> {
@@ -4166,11 +4178,12 @@ export class WebSocket {
     }
 
     const queuedBytes = this.getSendByteLength(data);
+    const snapshot = this.snapshotSendData(data);
     const connection = this._connection;
     this._bufferedAmount += queuedBytes;
     const sendTask = async () => {
       try {
-        const payload = await this.normalizeSendPayload(data);
+        const payload = await this.normalizeSendPayload(snapshot);
         await nativeBinding.websocketSend(connection, payload);
       } catch (error) {
         this.handleNativeError(String(error));
