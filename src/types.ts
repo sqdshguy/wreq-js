@@ -938,6 +938,11 @@ export interface NativeResponse {
   url: string;
 
   /**
+   * Whether at least one redirect was followed.
+   */
+  redirected?: boolean;
+
+  /**
    * Optional diagnostics payload collected by the native layer.
    */
   diagnostics?: RequestDiagnostics | null;
