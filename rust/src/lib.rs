@@ -1168,6 +1168,8 @@ fn setup_ws_callbacks(
                 .await;
         }
         reader_done.cancel();
+        // A send still waiting on a peer that stopped reading would keep the socket open.
+        shutdown.cancel();
     });
 
     drop(events_tx);

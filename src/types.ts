@@ -1015,9 +1015,9 @@ export interface WebSocketOptions {
   maxMessageSize?: number;
 
   /**
-   * How long, in milliseconds, `close()` waits for the server to complete the closing
-   * handshake. If the server has not answered by then, the connection is torn down and
-   * the `close` event fires with code 1006.
+   * How long, in milliseconds, `close()` waits for queued messages to be sent and for the
+   * server to complete the closing handshake. If the server has not answered by then, the
+   * connection is torn down and the `close` event fires with code 1006.
    * @default 30000
    */
   closeTimeout?: number;
