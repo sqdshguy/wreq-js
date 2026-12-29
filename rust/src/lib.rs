@@ -23,6 +23,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::LazyLock;
+use std::time::Instant;
 use tokio::sync::{Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
 use websocket::{
@@ -692,11 +693,12 @@ fn request(mut cx: FunctionContext) -> JsResult<JsPromise> {
 
     if !cancellable {
         HTTP_RUNTIME.spawn(async move {
+            let started = Instant::now();
             let result = make_request(options).await;
             if let Err(ref e) = result {
                 if let Some(sink) = error_event_sink.as_ref() {
                     sink(RequestEvent::Error {
-                        timestamp_ms: 0,
+                        timestamp_ms: started.elapsed().as_millis() as u64,
                         message: format!("{:#}", e),
                     });
                 }
@@ -720,6 +722,7 @@ fn request(mut cx: FunctionContext) -> JsResult<JsPromise> {
     REQUEST_CANCELLATIONS.insert(request_id, token.clone());
 
     HTTP_RUNTIME.spawn(async move {
+        let started = Instant::now();
         let result = tokio::select! {
             _ = token.cancelled() => Err(anyhow!("Request aborted")),
             res = make_request(options) => res,
@@ -728,7 +731,7 @@ fn request(mut cx: FunctionContext) -> JsResult<JsPromise> {
         if let Err(ref e) = result {
             if let Some(sink) = error_event_sink.as_ref() {
                 sink(RequestEvent::Error {
-                    timestamp_ms: 0,
+                    timestamp_ms: started.elapsed().as_millis() as u64,
                     message: format!("{:#}", e),
                 });
             }
