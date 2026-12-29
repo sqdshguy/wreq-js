@@ -748,7 +748,8 @@ function cloneNativeResponse(payload: NativeResponse): NativeResponse {
     status: payload.status,
     headers: payload.headers.map(([name, value]): HeaderTuple => [name, value]),
     bodyHandle: payload.bodyHandle,
-    bodyBytes: payload.bodyBytes,
+    // Copied: arrayBuffer() hands out the underlying memory without copying it.
+    bodyBytes: payload.bodyBytes && Buffer.from(payload.bodyBytes),
     contentLength: payload.contentLength,
     cookies: payload.cookies.map(([name, value]): HeaderTuple => [name, value]),
     url: payload.url,
