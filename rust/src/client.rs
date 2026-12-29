@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use wreq::cookie::Jar;
 use wreq::header::OrigHeaderMap;
+use wreq::redirect::History;
 use wreq::tls::TlsInfo;
 use wreq::tls::trust::CertStore;
 use wreq::{Client as HttpClient, Method, Proxy, redirect};
@@ -157,6 +158,7 @@ pub struct Response {
     pub body_bytes: Option<Bytes>,
     pub cookies: Vec<(String, String)>,
     pub url: String,
+    pub redirected: bool,
     pub content_length: Option<u64>,
     pub diagnostics: Option<RequestDiagnostics>,
 }
@@ -805,6 +807,9 @@ async fn make_request_inner(
     // Extract response data
     let status = response.status().as_u16();
     let final_url = response.uri().to_string();
+    // Comparing URLs cannot tell: the final one has no fragment or credentials, and a
+    // redirect may lead back to the requested URL.
+    let redirected = response.extensions().get::<History>().is_some();
 
     // Extract headers into a pre-allocated Vec (avoids IndexMap hashing overhead)
     let raw_headers = response.headers();
@@ -917,6 +922,7 @@ async fn make_request_inner(
         body_bytes,
         cookies,
         url: final_url,
+        redirected,
         content_length,
         diagnostics,
     })

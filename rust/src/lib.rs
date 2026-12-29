@@ -442,6 +442,10 @@ fn response_to_js_object<'a, C: Context<'a>>(
     let url = cx.string(&response.url);
     obj.set(cx, "url", url)?;
 
+    // Whether a redirect was followed
+    let redirected = cx.boolean(response.redirected);
+    obj.set(cx, "redirected", redirected)?;
+
     // Headers
     let headers_arr = cx.empty_array();
     for (i, (key, value)) in response.headers.iter().enumerate() {

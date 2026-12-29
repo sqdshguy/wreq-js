@@ -752,6 +752,7 @@ function cloneNativeResponse(payload: NativeResponse): NativeResponse {
     contentLength: payload.contentLength,
     cookies: payload.cookies.map(([name, value]): HeaderTuple => [name, value]),
     url: payload.url,
+    ...(payload.redirected !== undefined && { redirected: payload.redirected }),
     diagnostics: payload.diagnostics ? { ...payload.diagnostics } : null,
   };
 }
@@ -983,6 +984,11 @@ export class Response {
 
   get redirected(): boolean {
     if (this.redirectedMemo !== undefined) {
+      return this.redirectedMemo;
+    }
+
+    if (this.payload.redirected !== undefined) {
+      this.redirectedMemo = this.payload.redirected;
       return this.redirectedMemo;
     }
 
