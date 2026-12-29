@@ -322,6 +322,8 @@ const DEFAULT_BROWSER: BrowserProfile = BROWSER_ALIASES.chrome;
 const DEFAULT_OS: EmulationOS = "macos";
 const DEFAULT_REQUEST_TIMEOUT_MS = 300_000;
 const DEFAULT_TRUST_STORE: TrustStoreMode = "combined";
+const DEFAULT_WEBSOCKET_CLOSE_TIMEOUT_MS = 30_000; // Same as DEFAULT_WS_CLOSE_TIMEOUT in rust/src/lib.rs.
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1; // setTimeout() fires at once for anything longer.
 const SUPPORTED_OSES: readonly EmulationOS[] = ["windows", "macos", "linux", "android", "ios"];
 
 // The operating systems each browser family really ships on, for randomProfile(). Safari,
@@ -3985,8 +3987,9 @@ export class WebSocket {
 
   private handleNativeClose(event: NativeWebSocketCloseEvent): void {
     // 1006 is never sent by a peer: it marks a connection that ended without a Close frame,
-    // which includes a close() the server did not answer in time.
-    const wasClean = event.code !== 1006 && (this.readyState === WebSocket.CLOSING || event.code === 1000);
+    // which includes a close() the server did not answer in time. Any other code comes from
+    // a completed closing handshake, whichever side started it.
+    const wasClean = event.code !== 1006;
     this.finalizeClosed(event, wasClean);
   }
 
@@ -4016,13 +4019,47 @@ export class WebSocket {
       return;
     }
     this._nativeCloseStarted = true;
-    const connection = this._connection;
-    const closeOptions = this._closeOptions;
 
-    void nativeBinding.websocketClose(connection, closeOptions, this._closeTimeout).catch((error) => {
-      this.handleNativeError(String(error));
-      this.finalizeClosed({ code: 1006, reason: "" }, false);
-    });
+    void this.closeAfterPendingSends(this._connection).catch((error) => this.handleSendFailure(String(error)));
+  }
+
+  private handleSendFailure(message: string): void {
+    // These messages mean that the connection ended first, usually because the server closed
+    // it. The close event is on the way (or already here) with the real code.
+    if (
+      this._closeEventDispatched ||
+      message.includes("WebSocket connection not found") ||
+      message.includes("WebSocket connection is closed") ||
+      message.includes("Sending after closing")
+    ) {
+      return;
+    }
+    this.handleNativeError(message);
+    this.finalizeClosed({ code: 1006, reason: "" }, false);
+  }
+
+  // Messages passed to send() before close() go out ahead of the Close frame. A peer that
+  // stopped reading cannot hold that up: the wait counts against closeTimeout.
+  private async closeAfterPendingSends(connection: NativeWebSocketConnection): Promise<void> {
+    const closeTimeout = this._closeTimeout ?? DEFAULT_WEBSOCKET_CLOSE_TIMEOUT_MS;
+    const startedAt = performance.now();
+    let timer: NodeJS.Timeout | undefined;
+
+    await Promise.race([
+      this._sendChain,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, Math.min(closeTimeout, MAX_TIMER_DELAY_MS));
+      }),
+    ]);
+    clearTimeout(timer);
+
+    // The connection may have ended while the messages were being sent.
+    if (this._closeEventDispatched) {
+      return;
+    }
+
+    const remaining = Math.max(0, closeTimeout - Math.floor(performance.now() - startedAt));
+    await nativeBinding.websocketClose(connection, this._closeOptions, remaining);
   }
 
   addEventListener(
@@ -4173,8 +4210,7 @@ export class WebSocket {
         const payload = await this.normalizeSendPayload(data);
         await nativeBinding.websocketSend(connection, payload);
       } catch (error) {
-        this.handleNativeError(String(error));
-        this.finalizeClosed({ code: 1006, reason: "" }, false);
+        this.handleSendFailure(String(error));
       } finally {
         this._bufferedAmount = Math.max(0, this._bufferedAmount - queuedBytes);
       }
